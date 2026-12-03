@@ -45,6 +45,7 @@
 		<module>cart-service</module>
 		<module>order-service</module>
 		<module>api-gateway</module>
+		<module>gatling-tests</module>
   	</modules>
 	
 	<dependencies>
