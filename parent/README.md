@@ -263,7 +263,7 @@ work once. Keycloak's own "Forgot password?" link on its login page does the sam
 | user-service | `create`: ADMIN or SERVICE (auth-service's account); all other endpoints: ADMIN |
 | product-service | `GET` (products and stock) is public; create, update, delete and setting stock: ADMIN |
 | cart-service | CUSTOMER or ADMIN |
-| payment / order service | CUSTOMER or ADMIN; list all, update and delete payments: ADMIN |
+| payment / order service | CUSTOMER or ADMIN; list all orders, list all, update and delete payments: ADMIN |
 
 `/actuator/health` is public on every service. A missing or invalid token returns 401; a
 valid token without the required role returns 403. Owner checks (a customer may only
@@ -426,3 +426,51 @@ The CRUD integration tests use H2 in PostgreSQL mode and the same external SQL f
 they do not require Docker or Config Server. The product test classes activate
 the `test` profile to use an isolated H2 database rather than the running PostgreSQL
 database.
+
+## Orders and checkout
+
+Orders live in order-service (host port 8085 in Compose). Through the gateway the base URL is
+`http://localhost:8086/api/orders`. All endpoints need a CUSTOMER or ADMIN token.
+
+| Method | Path | Who | Result |
+| --- | --- | --- | --- |
+| POST | `/checkout/{userId}` | CUSTOMER, ADMIN | Places an order from the user's cart; 201 with the order and a Location header |
+| GET | `/{id}` | CUSTOMER, ADMIN | One order with its items |
+| GET | `/user/{userId}` | CUSTOMER, ADMIN | A user's orders, newest first |
+| GET | `/` | ADMIN | All orders, newest first |
+
+The checkout body is optional: `{"paymentMethod":"CARD"}` (the default is `CARD`). Checkout:
+
+1. Reads the cart from cart-service. An empty cart returns **400**.
+2. Reads each item's price and stock from product-service. If any item is out of stock
+   (and not on backorder), not for sale (`status` false), or no longer exists, checkout
+   returns **409** with a `problems` list naming each item, and nothing is saved.
+3. Saves the order and a `COMPLETED` payment (`/api/payments/order/{orderId}`) in one
+   database transaction.
+4. Clears the cart. If that call fails, the order still stands and the failure is logged.
+
+The customer's email and name are copied from the token (`email` and `name` claims) so the
+order confirmation can be emailed later without calling user-service. Each item keeps the
+category and unit price at the time of purchase. The user's own token is forwarded to
+cart-service and product-service, both found through Eureka. If either refuses the call its
+status is passed back; if one cannot be reached, checkout returns 502.
+
+Example response:
+
+```json
+{
+  "id": 1, "userId": 1, "status": "PLACED", "total": 194.25,
+  "customerEmail": "customer@certainlyinstock.local", "customerName": "Test Customer",
+  "createdAt": "2026-12-07T21:47:36.838627Z",
+  "items": [
+    { "productId": 4, "category": "tops", "quantity": 2, "unitPrice": 22.0, "lineTotal": 44.0 },
+    { "productId": 6, "category": "shoes", "quantity": 1, "unitPrice": 150.25, "lineTotal": 150.25 }
+  ]
+}
+```
+
+Checkout only *checks* stock; it does not reduce it yet. Two customers buying the last unit
+at the same moment can both succeed.
+
+Orders, order items and payments are stored in `order_db` (`customer_orders`, `order_items`,
+`payments`). Hibernate creates the tables (`config-repo/order-service.properties`).

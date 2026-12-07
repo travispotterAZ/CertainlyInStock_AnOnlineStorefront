@@ -2,7 +2,7 @@
 
 **Branch:** `jms_and_notification_service`
 **Owner:** Travis Potter (JMS workstream)
-**Status:** Phases 1, 2 and 2a implemented — 2026-12-07 (see §12 for what differs from this plan)
+**Status:** Phases 1, 2, 2a and 3 implemented — 2026-12-07 (see §12 for what differs from this plan)
 
 ## 1. Goal and scope
 
@@ -276,7 +276,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
 
 ## 12. Implementation notes (what differs from the plan)
 
-**Phases 1, 2, 2a: done 2026-12-07** (branch `jms_and_notification_service`, not yet committed)
+**Phases 1, 2, 2a: done 2026-12-07** (branch `jms_and_notification_service`, committed)
 
 - **Artemis**: pinned to `apache/activemq-artemis:2.44.0-alpine`. Redelivery (2 s delay, 5 attempts) and the `DLQ` address are set in `parent/artemis/broker.properties`, which the image copies into its config only when the container is first created; recreate the container after changing it. The shared `SPRING_ARTEMIS_*` env vars are deferred to Phase 4, when the first service actually uses JMS.
 - **Stock reads are public**, not "any authenticated user". product-service already permits all `GET /products/**`, and stock is catalog information. Checkout doesn't need a token to read it.
@@ -289,4 +289,19 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - 16/16 product-service tests pass, including 8 new `InventoryTests`.
   - Through the gateway with real Keycloak tokens: GET stock 200 without a token; PUT 401 without a token, 403 as customer, 200 as admin, 400 for a negative qty; a new product starts at 0; delete at 0 stock → 204, with stock → 409.
 - Not yet done from Phase 2: the stock check at checkout (Phase 3) and the decrement (Phase 6).
+
+**Phase 3: done 2026-12-07** (not yet committed)
+
+- **Payments were never persisted.** `OrderRepository` was an in-memory `ConcurrentHashMap`, even though `Payment` is an `@Entity`. Converted it to `JpaRepository<Payment, Long>` with the same methods (`findByOrderId`, `findByUserId`), so `/api/payments` keeps working and its data now survives restarts.
+- **order-service had database support switched off** without the `database` profile (`spring.autoconfigure.exclude=DataSourceAutoConfiguration`), so the H2 settings under it were dead config. Removed the exclude: local runs and tests use in-memory H2, and Docker uses Postgres. Together with `config-repo/order-service.properties` (`ddl-auto=update`), `order_db` now has `payments`, `customer_orders`, `order_items`.
+- **Gateway**: `/api/orders/**` was added to the existing order-service route instead of creating a second route, because `RouteFilesInSyncTest` requires each route id to equal its service name. Both route files were updated, plus 2 new `GatewayRoutingTest` cases.
+- **Shared builder bug avoided**: the load-balanced `RestClient.Builder` is mutable and shared, and the existing cart client configured it in place. Both clients now `clone()` it, so product-service calls don't inherit the cart base URL or a duplicate token interceptor.
+- **HTTP calls outside the transaction**: cart and product reads happen first, then one `TransactionTemplate` saves the order and payment, then the cart is cleared (failure only logged). No DB connection is held while waiting on other services.
+- **Errors**: 400 (empty cart) and 409 (with a `problems` list) as `ProblemDetail`, because Boot hides `ResponseStatusException` messages by default. A downstream 4xx/5xx is passed back; unreachable → 502. Products with `status=false` are rejected as "not for sale".
+- **Decision 4 confirmed**: Keycloak's access token includes `email` and `name`.
+- **Verified**:
+  - 18/18 order-service tests pass (10 new `CheckoutTests` against a stub cart and product backend), and 14/14 gateway tests.
+  - In Docker through the gateway: empty cart → 400; checkout → 201 with Location, total 194.25 (2×22.00 + 150.25), cart emptied, `COMPLETED` payment; over-stock plus not-for-sale → 409 listing both; customer `GET /api/orders` → 403, admin → 200; no token → 401; the order and payment survive an order-service restart.
+- **Pre-existing bug, fixed**: `PUT /api/payments/{id}` went through `processPayment`, which sets `id = null`, so it created a new payment instead of updating. It now uses `OrderService.updatePayment`, which loads the payment, replaces its writable fields, and **keeps the original `transactionDate`**; an unknown id returns 404. Covered by `PaymentUpdateTests` (2 tests) and checked in Docker.
+- **Next**: Phase 4 publishes `OrderPlaced` after the transaction commits, right after the order is saved in `CheckoutService.checkout`.
 
