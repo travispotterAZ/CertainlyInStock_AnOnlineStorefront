@@ -224,10 +224,13 @@ services:
     ports:
       - "8083:8080"
     environment:
-      <<: *service-environment
+      <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: product-service
       SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/product_db
-    depends_on: *service-dependencies
+    depends_on:
+      <<: *service-dependencies
+      artemis:
+        condition: service_healthy
     healthcheck: *service-healthcheck
 
   cart-service:

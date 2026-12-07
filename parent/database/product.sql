@@ -23,4 +23,16 @@ CREATE TABLE IF NOT EXISTS inventory (
     backorder BOOLEAN
 );
 
+-- OrderPlaced messages whose stock decrement has been applied (product-service's JMS
+-- listener). A redelivered message has the same event_id, so it is recognised and skipped
+-- instead of lowering the stock twice. shortages lists the items that could not be covered
+-- ("productId:requested:available", comma separated; NULL if none), so the StockShortage
+-- message can be sent again for a redelivery.
+CREATE TABLE IF NOT EXISTS processed_order_event (
+    event_id VARCHAR(64) PRIMARY KEY,
+    order_id BIGINT NOT NULL,
+    processed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    shortages VARCHAR(1000)
+);
+
 COMMIT;
