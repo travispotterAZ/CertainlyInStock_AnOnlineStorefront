@@ -141,6 +141,16 @@ class GatewayRoutingTest {
 	}
 
 	@Test
+	void notificationRouteServesNotifications() {
+		assertForwarded("/api/notifications", "/api/notifications");
+	}
+
+	@Test
+	void notificationRouteServesNotificationSubpaths() {
+		assertForwarded("/api/notifications/order/3", "/api/notifications/order/3");
+	}
+
+	@Test
 	void authRegisterIsForwardedWithoutAToken() {
 		client.post().uri("/auth/register").contentType(MediaType.APPLICATION_JSON)
 				.bodyValue("{\"email\":\"new@example.com\"}")

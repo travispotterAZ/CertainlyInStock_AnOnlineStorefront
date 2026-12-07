@@ -256,6 +256,26 @@ services:
         condition: service_healthy
     healthcheck: *service-healthcheck
 
+  # Consumes OrderPlaced (durable subscription "notification-service" on orders.placed) and
+  # emails the customer an order confirmation through Mailpit (http://localhost:8025).
+  notification-service:
+    build: ./notification-service
+    ports:
+      - "8087:8080"
+    environment:
+      <<: [*service-environment, *artemis-environment]
+      SPRING_APPLICATION_NAME: notification-service
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/notification_db
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+    depends_on:
+      <<: *service-dependencies
+      artemis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    healthcheck: *service-healthcheck
+
   api-gateway:
     build: ./api-gateway
     ports:
