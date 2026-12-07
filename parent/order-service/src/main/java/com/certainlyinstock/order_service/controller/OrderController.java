@@ -48,8 +48,7 @@ public class OrderController {
     @PreAuthorize("hasRole('ADMIN')")
     @PutMapping("/{id}")
     public ResponseEntity<Payment> updatePayment(@PathVariable Long id, @RequestBody Payment payment) {
-        payment.setId(id);
-        Payment updatedPayment = orderService.processPayment(payment);
+        Payment updatedPayment = orderService.updatePayment(id, payment);
         return ResponseEntity.ok(updatedPayment);
     }
 
