@@ -13,6 +13,7 @@ x-service-environment: &service-environment
   # token issuer stays the public URL (see KC_HOSTNAME on the keycloak service).
   KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/certainlyinstock/protocol/openid-connect/certs
   KEYCLOAK_BASE_URL: http://keycloak:8080
+  ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
 
 x-discovery-dependencies: &discovery-dependencies
   configserver:
@@ -219,8 +220,16 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_CONFIG_IMPORT: configserver:http://configserver:8080
       CONFIG_SERVER_URL: http://configserver:8080
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
     depends_on: *discovery-dependencies
     healthcheck: *service-healthcheck
+
+  zipkin:
+    image: openzipkin/zipkin:latest
+    ports:
+      - "127.0.0.1:9411:9411"
+    environment:
+      STORAGE_TYPE: mem
 
 volumes:
   postgres-data:

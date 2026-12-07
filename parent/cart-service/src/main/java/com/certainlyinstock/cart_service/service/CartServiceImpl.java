@@ -12,6 +12,8 @@ import com.certainlyinstock.cart_service.entity.CartItem;
 import com.certainlyinstock.cart_service.exception.CartItemNotFoundException;
 import com.certainlyinstock.cart_service.repository.CartItemRepository;
 import com.certainlyinstock.cart_service.repository.CartRepository;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
 
 import lombok.RequiredArgsConstructor;
 
@@ -22,12 +24,13 @@ public class CartServiceImpl implements CartService {
 
     private final CartRepository cartRepository;
     private final CartItemRepository cartItemRepository;
+    private final Tracer tracer;
 
     @Override
     public CartResponse getCartByUserId(Long userId) {
         Cart cart = getOrCreateCart(userId);
 
-        List<CartItemResponse> items = cartItemRepository.findByCartId(cart.getId())
+        List<CartItemResponse> items = findCartItemsWithTracing(cart.getId())
                 .stream()
                 .map(item -> new CartItemResponse(
                         item.getProductId(),
@@ -102,6 +105,25 @@ public class CartServiceImpl implements CartService {
         Cart cart = getOrCreateCart(userId);
 
         cartItemRepository.deleteByCartId(cart.getId());
+    }
+
+    private List<CartItem> findCartItemsWithTracing(Long cartId) {
+        Span span = tracer.nextSpan()
+                .name("cart.database.find-items")
+                .start();
+
+        try (Tracer.SpanInScope scope = tracer.withSpan(span)) {
+            span.tag("db.system", "postgresql");
+            span.tag("db.operation", "findByCartId");
+
+            return cartItemRepository.findByCartId(cartId);
+
+        } catch (RuntimeException ex) {
+            span.error(ex);
+            throw ex;
+        } finally {
+            span.end();
+        }
     }
 
     private Cart getOrCreateCart(Long userId) {
