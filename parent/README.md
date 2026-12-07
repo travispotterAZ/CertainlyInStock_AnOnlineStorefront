@@ -424,6 +424,44 @@ its row. Unknown products return 404.
 Deleting a product also deletes its inventory row, but only when its stock is 0: a
 product that still has stock returns 409. Set its stock to 0 first.
 
+#### Stock goes down when an order is placed (JMS)
+
+product-service consumes the `OrderPlaced` message (see Orders and checkout) on its own
+durable subscription, `inventory`, and lowers `qty` for each ordered item, in one database
+transaction. So a checkout of 2 units shows up in `GET /products/{pid}/stock` a moment later,
+not in the checkout response itself.
+
+- **Once per order**: each applied message's `eventId` is stored in `processed_order_event`
+  in the same transaction. A redelivered message is recognised and skipped, so stock is never
+  lowered twice.
+- **Not enough stock**: `qty` never goes below 0. An item that asks for more than the stock
+  takes what is left, and the order **cannot be fulfilled**. That happens on backorder
+  (checkout accepts more than the stock) or when two checkouts race for the last units. The
+  same goes for a product deleted since the order. product-service then publishes a
+  `StockShortage` message to the topic `orders.stock-shortage`:
+
+  ```json
+  {
+    "eventId": "f5a2…", "orderId": 7, "orderEventId": "<the OrderPlaced eventId>",
+    "shortages": [ { "productId": 6, "requested": 3, "available": 1 } ],
+    "detectedAt": "2026-12-07T23:50:09.410Z"
+  }
+  ```
+
+  order-service consumes it (durable subscription `order-service`) and marks the order
+  `UNFULFILLED`; see Orders and checkout. The order's other items are still taken from stock.
+- The shortages are also stored in `processed_order_event`, so if the message is redelivered,
+  `StockShortage` is sent again (stock is not lowered again).
+- If product-service is down, Artemis keeps the messages on the `inventory` queue and they are
+  applied when it comes back.
+
+Log lines: `Received OrderPlaced for order N`, `Order N: product P stock 25 -> 23`, and for a
+shortage `Order N cannot be fulfilled; published StockShortage ...`.
+
+To see a shortage: as admin, `PUT /products/6/stock` with `{"qty":1,"backorder":true}`, add
+3 of product 6 to the cart and check out. Checkout returns 201 `PLACED`, and a moment later
+`GET /api/orders/{id}` shows `UNFULFILLED` with the reason. Set the stock back afterwards.
+
 Run product tests with `./mvnw -f product-service/pom.xml test` from this directory.
 The CRUD integration tests use H2 in PostgreSQL mode and the same external SQL file;
 they do not require Docker or Config Server. The product test classes activate
@@ -472,8 +510,18 @@ Example response:
 }
 ```
 
-Checkout only *checks* stock; it does not reduce it yet. Two customers buying the last unit
-at the same moment can both succeed.
+Checkout *checks* stock; product-service then lowers it when it receives the `OrderPlaced`
+message (see Inventory).
+
+**Order status.** A new order is `PLACED`. If product-service then finds it cannot cover every
+item, it reports a `StockShortage` and the order becomes **`UNFULFILLED`**, with
+`statusReason` naming each item, for example
+`"Not enough stock: product 6 (ordered 3, available 1)"` (`statusReason` is null for `PLACED`).
+This can only happen after checkout has already returned 201: on backorder (checkout accepts
+more than the stock) or when two customers buy the last units at the same moment. So clients
+should read the order again (`GET /api/orders/{id}`) instead of treating 201 as final. The
+payment stays `COMPLETED`, and the confirmation email has usually gone out already; neither is
+reversed yet.
 
 Orders, order items and payments are stored in `order_db` (`customer_orders`, `order_items`,
 `payments`). Hibernate creates the tables (`config-repo/order-service.properties`).
@@ -482,8 +530,8 @@ Orders, order items and payments are stored in `order_db` (`customer_orders`, `o
 
 After the order and payment are committed, order-service publishes an `OrderPlaced` message
 to the Artemis **topic** `orders.placed`. Every subscriber gets its own copy through its own
-durable subscription: notification-service (order confirmation email, below) and, later,
-product-service (stock decrement). Nothing is sent if checkout is rejected or the transaction rolls back.
+durable subscription: notification-service (order confirmation email, below) and
+product-service (stock decrement, see Inventory). Nothing is sent if checkout is rejected or the transaction rolls back.
 
 The message is a JSON text message. Its type travels in the `_type` message property as the
 logical name `OrderPlaced`, not a Java class name, so each consumer maps it to its own class:

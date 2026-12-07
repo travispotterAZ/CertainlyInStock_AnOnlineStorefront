@@ -25,6 +25,10 @@ import jakarta.persistence.Table;
 public class CustomerOrder {
 
     public static final String STATUS_PLACED = "PLACED";
+    /** product-service could not cover every item; {@link #getStatusReason()} says which. */
+    public static final String STATUS_UNFULFILLED = "UNFULFILLED";
+
+    private static final int MAX_REASON_LENGTH = 1000;
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -38,6 +42,10 @@ public class CustomerOrder {
 
     @Column(nullable = false)
     private String status;
+
+    /** Why the order has its status, for UNFULFILLED; null for PLACED. */
+    @Column(length = MAX_REASON_LENGTH)
+    private String statusReason;
 
     @Column(nullable = false)
     private BigDecimal total;
@@ -68,11 +76,19 @@ public class CustomerOrder {
         total = total.add(item.getLineTotal());
     }
 
+    /** Marks the order as one that cannot be fulfilled (see {@link #STATUS_UNFULFILLED}). */
+    public void markUnfulfilled(String reason) {
+        status = STATUS_UNFULFILLED;
+        statusReason = reason == null || reason.length() <= MAX_REASON_LENGTH ? reason
+                : reason.substring(0, MAX_REASON_LENGTH);
+    }
+
     public Long getId() { return id; }
     public Long getUserId() { return userId; }
     public String getCustomerEmail() { return customerEmail; }
     public String getCustomerName() { return customerName; }
     public String getStatus() { return status; }
+    public String getStatusReason() { return statusReason; }
     public BigDecimal getTotal() { return total; }
     public Instant getCreatedAt() { return createdAt; }
     public List<OrderItem> getItems() { return items; }

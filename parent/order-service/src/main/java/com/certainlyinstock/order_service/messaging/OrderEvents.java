@@ -12,6 +12,18 @@ public final class OrderEvents {
 	/** JMS message property that carries the type id, instead of a Java class name. */
 	public static final String TYPE_ID_PROPERTY = "_type";
 
+	/**
+	 * JMS topic product-service publishes {@link StockShortageEvent} to when it could not cover an
+	 * order. This service marks the order UNFULFILLED.
+	 */
+	public static final String SHORTAGE_TOPIC = "orders.stock-shortage";
+
+	/** Logical type of {@link StockShortageEvent}. */
+	public static final String SHORTAGE_TYPE_ID = "StockShortage";
+
+	/** This service's durable subscription on {@link #SHORTAGE_TOPIC}; Artemis shows it as a queue. */
+	public static final String SHORTAGE_SUBSCRIPTION = "order-service";
+
 	private OrderEvents() {
 	}
 }

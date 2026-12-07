@@ -9,7 +9,7 @@ import com.certainlyinstock.order_service.entity.OrderItem;
 
 /** An order as returned by the /api/orders endpoints. */
 public record OrderResponse(Long id, Long userId, String customerEmail, String customerName, String status,
-        BigDecimal total, Instant createdAt, List<Item> items) {
+        String statusReason, BigDecimal total, Instant createdAt, List<Item> items) {
 
     public record Item(Long productId, String category, Integer quantity, BigDecimal unitPrice,
             BigDecimal lineTotal) {
@@ -22,7 +22,7 @@ public record OrderResponse(Long id, Long userId, String customerEmail, String c
 
     public static OrderResponse from(CustomerOrder order) {
         return new OrderResponse(order.getId(), order.getUserId(), order.getCustomerEmail(),
-                order.getCustomerName(), order.getStatus(), order.getTotal(), order.getCreatedAt(),
+                order.getCustomerName(), order.getStatus(), order.getStatusReason(), order.getTotal(), order.getCreatedAt(),
                 order.getItems().stream().map(Item::from).toList());
     }
 }

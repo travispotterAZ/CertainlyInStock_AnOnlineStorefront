@@ -2,7 +2,7 @@
 
 **Branch:** `jms_and_notification_service`
 **Owner:** Travis Potter (JMS workstream)
-**Status:** Phases 1–5 implemented — 2026-12-07 (see §12 for what differs from this plan)
+**Status:** Phases 1–6 implemented — 2026-12-07 (see §12 for what differs from this plan)
 
 ## 1. Goal and scope
 
@@ -317,7 +317,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
 - **Verified in Docker**: checkout → 201 (order 2); order-service logged `Published OrderPlaced for order 2 to topic orders.placed`; Artemis's CLI consumer on `topic://orders.placed` received the JSON with all fields. Trace ids show in the publisher log line (Phase 7 will check spans across the broker).
 - **Dev-environment note**: restarting order-service (and my throwaway probe container) left stale instances in Eureka. The gateway round-robined onto a dead IP (`NoRouteToHostException`, 500). They were removed with `DELETE /eureka/apps/ORDER-SERVICE/{instanceId}` on each peer. Normal restarts clear within about 90 s; a killed container can linger longer.
 
-**Phase 5: done 2026-12-07** (not yet committed)
+**Phase 5: done 2026-12-07** (committed)
 
 - **Shared durable subscription, no client id**: the container factory sets `pubSubDomain`, `subscriptionDurable` and `subscriptionShared`. A shared subscription (JMS 2.0) doesn't need a fixed client id, and two instances would split the messages instead of failing to connect. Artemis shows it as the queue `notification-service` on address `orders.placed`.
 - **Classes**: the plan's `EmailSender` is `OrderConfirmationEmail` (subject, Thymeleaf render, send). `NotificationService` owns the decision logic.
@@ -333,4 +333,24 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - **Redelivery**: with Mailpit stopped, order 5 failed on attempt 1 (`Couldn't connect to host`) and was sent on attempt 2, 2 s later, after Mailpit came back.
   - Listener log lines already carry trace and span ids (Phase 7 checks they join order-service's trace in Zipkin).
 - **Next**: Phase 6, the inventory consumer in product-service (subscription `inventory`).
+
+**Phase 6: done 2026-12-07** (not yet committed)
+
+- **Same consumer setup as notification-service**: its own `OrderEvents` (subscription `inventory`), `OrderPlacedEvent` copy, and `JmsConfig` (converter plus a shared durable listener factory). product-service gets `spring-boot-starter-artemis`, the `x-artemis-environment` anchor, and `depends_on` artemis healthy in Compose.
+- **`StockDecrementService.apply`**, one `@Transactional`:
+  1. `processed_order_event` lookup; a known `eventId` is skipped.
+  2. The event row is inserted and flushed **first**, so if two copies race, the primary key rejects one of them and its redelivery is skipped.
+  3. Each item's inventory row is loaded with `PESSIMISTIC_WRITE` (`SELECT … FOR UPDATE`) and lowered. That prevents lost updates between concurrent orders and an admin `PUT /stock`.
+- **Stock stops at 0, and an order that can't be covered is reported** (decided 2026-12-07; it replaces a first version where backorder stock went negative). An item asking for more than the stock takes what's left and becomes a shortage. So does a product with no inventory row (deleted since the order). The other items are still applied. Shortages go back through JMS (a new flow, not in the original plan):
+  1. product-service publishes `StockShortage {eventId, orderId, orderEventId, shortages[productId, requested, available], detectedAt}` to the topic **`orders.stock-shortage`**. The send uses the listener's transacted session, so it commits together with the OrderPlaced acknowledgement.
+  2. order-service consumes it on the shared durable subscription **`order-service`** (`StockShortageListener` → `OrderFulfillmentService`) and sets the order to **`UNFULFILLED`**, with a new `statusReason` column, e.g. "Not enough stock: product 6 (ordered 3, available 1)". `OrderResponse` gained `statusReason`. An order that's already UNFULFILLED is left alone (idempotent); an unknown order is logged and ignored.
+- **Shortages survive a redelivery**: `processed_order_event` has a `shortages` column (`pid:requested:available,…`). If the database commit succeeded but the JMS commit didn't, the redelivered OrderPlaced doesn't touch stock but sends StockShortage again.
+- **Known gaps, not handled**: the payment stays `COMPLETED` and the confirmation email has usually already been sent when an order becomes UNFULFILLED. A follow-up could have notification-service subscribe to `orders.stock-shortage` and email the customer, and have order-service mark the payment for refund. Backorder now only means "checkout accepts more than the stock"; such orders always end up UNFULFILLED.
+- **No retry for bad data**: an invalid item is logged and skipped, without throwing. Only a database or broker error throws and gets redelivered.
+- **Schema**: `processed_order_event (event_id VARCHAR(64) PK, order_id BIGINT, processed_at TIMESTAMP WITH TIME ZONE, shortages VARCHAR(1000))` in `database/product.sql` (idempotent; works in H2 and Postgres; validated by `ddl-auto=validate`). `customer_orders.status_reason` is added by order-service's `ddl-auto=update`.
+- **Tests**:
+  - product-service 22/22. `StockDecrementTests` (6) also listen on `orders.stock-shortage`: a multi-item decrement sends no shortage; a redelivery is applied once; a short order stops at 0 and reports `{4, 3, 1}`; backorder also stops at 0; an unknown product is reported as available 0; a redelivered short order re-sends the shortage without touching stock.
+  - order-service 28/28. `StockShortageTests` (4): the order becomes UNFULFILLED with the reason in `GET /api/orders/{id}`; a repeated shortage keeps the first reason; an unknown order is ignored; a new order has no reason.
+- **Verified in Docker**: Artemis shows the subscriptions `inventory` and `notification-service` on `orders.placed`, and `order-service` on `orders.stock-shortage`, each with 1 consumer. Checkout of 2× product 4 (order 6) took stock **25 → 23**, and the email was still `SENT`. Product 6 set to stock 1 with backorder, then checkout of 3 (order 7): 201 PLACED, then **UNFULFILLED** "Not enough stock: product 6 (ordered 3, available 1)", with stock 0. One trace id runs through order-service → product-service → order-service. Product 6 was set back to 25 without backorder. Orders 1–5 were placed before Phase 6, so they never lowered stock.
+- **Next**: Phase 7, tracing across the broker. Both listener log lines already carry the same trace id as order-service's publish (`6b17432…` for order 6).
 
