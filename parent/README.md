@@ -20,6 +20,7 @@ executable JAR in a Java 21 runtime image. No local JAR build is required.
 | cart-service | 8084 |
 | order-service (payments API) | 8085 |
 | api-gateway (single entry point) | 8086 |
+| notification-service (order confirmation emails) | 8087 |
 | eureka1 | 8761 |
 | eureka2 | 8762 |
 | eureka3 | 8763 |
@@ -36,7 +37,7 @@ peers then load `eureka-server.properties` and their respective `peer1`, `peer2`
 to the other two; they start concurrently without depending on each other's health.
 The application services wait for database setup (`db-init`, below), Config Server, and all three peers.
 The gateway waits for Config Server and the peers. Compose enables the `database`
-profile and requires Config Server for the five application services.
+profile and requires Config Server for the six application services.
 
 All services, including Config Server and the gateway, register with Eureka and
 fetch the registry. Their `eureka.client.serviceUrl.defaultZone` includes
@@ -47,7 +48,7 @@ configuration. Shared client settings live in `config-repo/application.propertie
 Config Server's own client settings live in its local `application.properties`.
 
 The gateway resolves `lb://cart-service`, `lb://user-service`,
-`lb://product-service`, and `lb://order-service` through Eureka. Requests retain
+`lb://product-service`, `lb://order-service`, and `lb://notification-service` through Eureka. Requests retain
 their existing paths. Registry propagation and client caching can take roughly
 90 seconds after startup before a newly registered service is routable.
 
@@ -171,7 +172,7 @@ The API gateway on `http://localhost:8086` is the single entry point for clients
 decides where a request goes, by path, and forwards it unchanged, including the
 `Authorization` header. It does not validate tokens or request contents: every service
 still checks the bearer token and the request itself, and the services remain reachable
-on their own ports (8081–8085) for debugging.
+on their own ports (8081–8085, 8087) for debugging.
 
 | Gateway path | Service |
 | --- | --- |
@@ -180,6 +181,8 @@ on their own ports (8081–8085) for debugging.
 | `/certainlyinstock/product-service/products/**` | product-service |
 | `/users/{id}/cart/**` | cart-service |
 | `/api/payments/**` | order-service (payments) |
+| `/api/orders/**` | order-service (orders and checkout) |
+| `/api/notifications/**` | notification-service |
 
 Paths are not rewritten, so a gateway URL is the same as the service's own URL with a
 different host and port. Tokens are not issued by the gateway: get them from Keycloak at
@@ -478,9 +481,9 @@ Orders, order items and payments are stored in `order_db` (`customer_orders`, `o
 ### OrderPlaced message (JMS)
 
 After the order and payment are committed, order-service publishes an `OrderPlaced` message
-to the Artemis **topic** `orders.placed`. Every subscriber gets its own copy: notification-service
-(order confirmation email) and product-service (stock decrement) will each have a durable
-subscription. Nothing is sent if checkout is rejected or the transaction rolls back.
+to the Artemis **topic** `orders.placed`. Every subscriber gets its own copy through its own
+durable subscription: notification-service (order confirmation email, below) and, later,
+product-service (stock decrement). Nothing is sent if checkout is rejected or the transaction rolls back.
 
 The message is a JSON text message. Its type travels in the `_type` message property as the
 logical name `OrderPlaced`, not a Java class name, so each consumer maps it to its own class:
@@ -512,3 +515,55 @@ docker compose exec artemis /var/lib/artemis-instance/bin/artemis consumer   --d
 order-service connects with `SPRING_ARTEMIS_BROKER_URL` (Docker: `tcp://artemis:61616`; locally
 Boot's default `localhost:61616`) and the `artemis` / `artemis` dev credentials. Its tests use
 an embedded broker, so they need no running Artemis.
+
+## Order confirmation emails (notification-service)
+
+notification-service (host port 8087) consumes `OrderPlaced` and emails the customer an HTML
+order confirmation (order number, item table, total). In Compose the mail goes to **Mailpit**:
+open `http://localhost:8025` to read it. Mailpit keeps mail in memory, so restarting it empties
+the inbox. Nothing is sent to real addresses.
+
+How a message is handled:
+
+- It arrives on the shared **durable** subscription `notification-service` on `orders.placed`.
+  While the service is down, Artemis keeps its messages (the Artemis console at
+  `http://localhost:8161` shows them under the `notification-service` queue) and delivers them
+  when it comes back, so no confirmation is lost.
+- One confirmation per order: each outcome is saved in `notification_db` (`notifications`, one
+  row per order). A message for an order that is already `SENT` is ignored, so a duplicate or
+  redelivered message never sends a second email.
+- If the mail server can't be reached, the row is saved as `FAILED` with the error and the
+  message is rolled back. Artemis redelivers it every 2 s, up to 5 attempts in total, then moves
+  it to the `DLQ` queue. A later attempt that succeeds turns the row into `SENT` and `attempts`
+  shows how many tries it took.
+- An order without an email address is saved as `SKIPPED` and not retried.
+
+Log lines to look for: `Emailed order N confirmation to ... (attempt 1)` and, on failure,
+`Attempt 1 to email order N confirmation ... failed`.
+
+Endpoints, through the gateway at `http://localhost:8086/api/notifications`:
+
+| Method | Path | Who | Result |
+| --- | --- | --- | --- |
+| GET | `/` | ADMIN | All notifications, newest first |
+| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The notification for one order; 404 if there is none yet |
+
+Example:
+
+```json
+{
+  "id": 1, "orderId": 3, "eventId": "39795472-ce23-40e5-97a8-6e0750f01c9f",
+  "recipient": "customer@certainlyinstock.local",
+  "subject": "Your CertainlyInStock order #3 is confirmed",
+  "status": "SENT", "attempts": 1, "lastError": null,
+  "createdAt": "2026-12-07T23:25:38.403115Z", "sentAt": "2026-12-07T23:25:38.810756Z"
+}
+```
+
+To see a retry, stop Mailpit (`docker compose stop mailpit`), check out, and start it again
+within about 8 seconds (`docker compose start mailpit`). To see the durable subscription, stop
+notification-service, check out, then start it: the email arrives once it is back up.
+
+Mail settings: `SPRING_MAIL_HOST` / `SPRING_MAIL_PORT` (Compose: `mailpit` / `1025`; locally
+`localhost` / `1025`). The sender is `no-reply@certainlyinstock.local`. Without the `database`
+profile the service uses in-memory H2. Its tests use an embedded broker and a mock mail sender.

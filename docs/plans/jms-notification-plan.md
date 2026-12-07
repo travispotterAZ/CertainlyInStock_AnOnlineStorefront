@@ -2,7 +2,7 @@
 
 **Branch:** `jms_and_notification_service`
 **Owner:** Travis Potter (JMS workstream)
-**Status:** Phases 1–4 implemented — 2026-12-07 (see §12 for what differs from this plan)
+**Status:** Phases 1–5 implemented — 2026-12-07 (see §12 for what differs from this plan)
 
 ## 1. Goal and scope
 
@@ -305,7 +305,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
 - **Pre-existing bug, fixed**: `PUT /api/payments/{id}` went through `processPayment`, which sets `id = null`, so it created a new payment instead of updating. It now uses `OrderService.updatePayment`, which loads the payment, replaces its writable fields, and **keeps the original `transactionDate`**; an unknown id returns 404. Covered by `PaymentUpdateTests` (2 tests) and checked in Docker.
 - **Next**: Phase 4 publishes `OrderPlaced` after the transaction commits, right after the order is saved in `CheckoutService.checkout`.
 
-**Phase 4: done 2026-12-07** (not yet committed)
+**Phase 4: done 2026-12-07** (committed)
 
 - **Converter**: Spring Framework 7.0.9 has `JacksonJsonMessageConverter` (Jackson 3; `MappingJackson2MessageConverter` is gone). It's built from Boot's `JsonMapper`, so the message JSON matches the REST JSON (ISO `placedAt`, decimal prices). `_type=OrderPlaced` is mapped to `OrderPlacedEvent`.
 - **Publishing**: `CheckoutService` raises `OrderPlacedEvent` inside the checkout `TransactionTemplate`. `OrderEventPublisher` is a `@TransactionalEventListener(AFTER_COMMIT)` that calls `jmsTemplate.convertAndSend("orders.placed", event)`. A `JmsException` is logged, not thrown, so a broker outage never fails a checkout that was already saved. Names live in `messaging/OrderEvents`.
@@ -316,4 +316,21 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
 - **Same latent pattern in auth-service, user-service and cart-service** (a comment directly under `#---`). Not changed: outside this workstream. Each owner should check whether their file's base settings are silently ignored under the `database` profile.
 - **Verified in Docker**: checkout → 201 (order 2); order-service logged `Published OrderPlaced for order 2 to topic orders.placed`; Artemis's CLI consumer on `topic://orders.placed` received the JSON with all fields. Trace ids show in the publisher log line (Phase 7 will check spans across the broker).
 - **Dev-environment note**: restarting order-service (and my throwaway probe container) left stale instances in Eureka. The gateway round-robined onto a dead IP (`NoRouteToHostException`, 500). They were removed with `DELETE /eureka/apps/ORDER-SERVICE/{instanceId}` on each peer. Normal restarts clear within about 90 s; a killed container can linger longer.
+
+**Phase 5: done 2026-12-07** (not yet committed)
+
+- **Shared durable subscription, no client id**: the container factory sets `pubSubDomain`, `subscriptionDurable` and `subscriptionShared`. A shared subscription (JMS 2.0) doesn't need a fixed client id, and two instances would split the messages instead of failing to connect. Artemis shows it as the queue `notification-service` on address `orders.placed`.
+- **Classes**: the plan's `EmailSender` is `OrderConfirmationEmail` (subject, Thymeleaf render, send). `NotificationService` owns the decision logic.
+- **Statuses**: `SENT`, `FAILED`, and **`SKIPPED`** (added) for an order without an email address. Redelivering can't fix that, so the listener doesn't throw. The row also stores `eventId`, `attempts` and `lastError`. `orderId` is unique, so a retry updates the same row.
+- **Idempotency**: a message for an order that's already `SENT` or `SKIPPED` is ignored. `NotificationService` is deliberately not `@Transactional`, so a `FAILED` row is saved even though the exception then rolls back the JMS message. If the email goes out but saving `SENT` fails, the redelivery sends a second email: a duplicate is better than a lost one.
+- **`GET /api/notifications/order/{orderId}`** allows CUSTOMER and ADMIN (no owner check, like `/api/orders/{id}`). It returns 404 when there's no row yet.
+- **Mail health**: Boot's mail health check stays on, so `/actuator/health` is DOWN while Mailpit is unreachable. The tests switch it off because their `JavaMailSender` is a mock. SMTP timeouts are 5 s.
+- **Gateway**: new route 5 `notification-service` (`/api/notifications`, `/api/notifications/**`) in both route files, plus 2 `GatewayRoutingTest` cases.
+- **Tests**: 9/9 pass. `OrderConfirmationFlowTests` publishes through the embedded broker and checks four cases: the HTML email (recipient, sender, subject, `text/html`, formatted prices); a duplicate message sends one email; a failed send is redelivered and succeeds with `attempts=2`; no email gives `SKIPPED`. `NotificationControllerTests` covers 401, 403, 200 and 404. Gateway: 16/16.
+- **Verified in Docker** (through the gateway, real Keycloak tokens):
+  - Checkout of order 3 → email in Mailpit, from `no-reply@certainlyinstock.local` to `customer@certainlyinstock.local`; `GET /api/notifications/order/3` → `SENT`, attempts 1. Admin list → 200, customer list → 403.
+  - **Durable subscription**: with notification-service stopped, checkout of order 4 left 1 message on the `notification-service` queue with 0 consumers. It was emailed as soon as the service restarted.
+  - **Redelivery**: with Mailpit stopped, order 5 failed on attempt 1 (`Couldn't connect to host`) and was sent on attempt 2, 2 s later, after Mailpit came back.
+  - Listener log lines already carry trace and span ids (Phase 7 checks they join order-service's trace in Zipkin).
+- **Next**: Phase 6, the inventory consumer in product-service (subscription `inventory`).
 
