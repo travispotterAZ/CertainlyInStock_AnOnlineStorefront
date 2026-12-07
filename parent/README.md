@@ -474,3 +474,41 @@ at the same moment can both succeed.
 
 Orders, order items and payments are stored in `order_db` (`customer_orders`, `order_items`,
 `payments`). Hibernate creates the tables (`config-repo/order-service.properties`).
+
+### OrderPlaced message (JMS)
+
+After the order and payment are committed, order-service publishes an `OrderPlaced` message
+to the Artemis **topic** `orders.placed`. Every subscriber gets its own copy: notification-service
+(order confirmation email) and product-service (stock decrement) will each have a durable
+subscription. Nothing is sent if checkout is rejected or the transaction rolls back.
+
+The message is a JSON text message. Its type travels in the `_type` message property as the
+logical name `OrderPlaced`, not a Java class name, so each consumer maps it to its own class:
+
+```json
+{
+  "eventId": "06bbb95c-34a5-4164-b4fe-f03ae56d0400",
+  "orderId": 2, "userId": 1,
+  "customerEmail": "customer@certainlyinstock.local", "customerName": "Test Customer",
+  "items": [ { "productId": 4, "category": "tops", "quantity": 1, "unitPrice": 22.00 } ],
+  "total": 22.00,
+  "placedAt": "2026-12-07T22:33:23.712500826Z"
+}
+```
+
+`eventId` is unique per message, so a consumer can recognise a redelivery. If the broker is
+down at the moment of publishing, the order still stands and order-service logs an error; that
+message is lost (there is no outbox). order-service logs `Published OrderPlaced for order N`
+on success.
+
+A topic keeps messages only for existing subscriptions. Until a consumer has subscribed,
+published messages are dropped. To watch messages by hand, start a temporary subscriber, then
+check out:
+
+```sh
+docker compose exec artemis /var/lib/artemis-instance/bin/artemis consumer   --destination topic://orders.placed --message-count 1 --user artemis --password artemis --verbose
+```
+
+order-service connects with `SPRING_ARTEMIS_BROKER_URL` (Docker: `tcp://artemis:61616`; locally
+Boot's default `localhost:61616`) and the `artemis` / `artemis` dev credentials. Its tests use
+an embedded broker, so they need no running Artemis.

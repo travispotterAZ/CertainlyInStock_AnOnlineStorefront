@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,15 +32,29 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.certainlyinstock.order_service.entity.CustomerOrder;
 import com.certainlyinstock.order_service.entity.Payment;
+import com.certainlyinstock.order_service.messaging.OrderEvents;
+import com.certainlyinstock.order_service.messaging.OrderPlacedEvent;
 import com.certainlyinstock.order_service.repository.CustomerOrderRepository;
 import com.certainlyinstock.order_service.repository.OrderRepository;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import jakarta.jms.Connection;
+import jakarta.jms.ConnectionFactory;
+import jakarta.jms.Message;
+import jakarta.jms.MessageConsumer;
+import jakarta.jms.Session;
+import jakarta.jms.TextMessage;
+import tools.jackson.databind.json.JsonMapper;
+
 /**
  * Checkout against a stub that plays both cart-service and product-service. It is registered
  * as both services in the discovery client, so the load-balanced RestClients find it, and it
  * records every call so tests can check what checkout asked for.
+ *
+ * JMS uses Boot's embedded Artemis broker (artemis-jakarta-server is on the test classpath).
+ * Each test subscribes to the orders.placed topic before checking out, so it sees exactly the
+ * messages that checkout published.
  */
 @SpringBootTest(properties = {
 		"eureka.client.enabled=false",
@@ -68,6 +84,15 @@ class CheckoutTests {
 
 	@Autowired
 	private OrderRepository payments;
+
+	@Autowired
+	private ConnectionFactory connectionFactory;
+
+	@Autowired
+	private JsonMapper jsonMapper;
+
+	private Connection jmsConnection;
+	private MessageConsumer orderPlacedConsumer;
 
 	private static HttpServer startBackend() {
 		HttpServer server;
@@ -142,6 +167,19 @@ class CheckoutTests {
 		product(9, "Tops", "4.00", true, 3, false);
 	}
 
+	@BeforeEach
+	void subscribeToOrderPlaced() throws Exception {
+		jmsConnection = connectionFactory.createConnection();
+		Session session = jmsConnection.createSession(false, Session.AUTO_ACKNOWLEDGE);
+		orderPlacedConsumer = session.createConsumer(session.createTopic(OrderEvents.TOPIC));
+		jmsConnection.start();
+	}
+
+	@AfterEach
+	void closeJms() throws Exception {
+		jmsConnection.close();
+	}
+
 	private static void product(int pid, String category, String price, boolean forSale, int qty, boolean backorder) {
 		products.put(pid, "{\"pid\":" + pid + ",\"category\":\"" + category + "\",\"image\":\"x.png\",\"price\":"
 				+ price + ",\"status\":" + forSale + ",\"dateAdded\":\"2026-01-01\",\"lastUpdated\":\"2026-01-01\"}");
@@ -196,6 +234,45 @@ class CheckoutTests {
 				"GET /certainlyinstock/product-service/products/5/stock");
 		// Every downstream call carried the customer's own token.
 		assertThat(authHeaders).isNotEmpty().allMatch("Bearer customer-token"::equals);
+	}
+
+	@Test
+	void checkoutPublishesOneOrderPlacedMessage() throws Exception {
+		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
+		CustomerOrder order = orders.findAllByOrderByCreatedAtDesc().get(0);
+
+		Message message = orderPlacedConsumer.receive(5000);
+		assertThat(message).isInstanceOf(TextMessage.class);
+		// The type travels as a logical name, not a Java class name.
+		assertThat(message.getStringProperty(OrderEvents.TYPE_ID_PROPERTY)).isEqualTo("OrderPlaced");
+
+		String json = ((TextMessage) message).getText();
+		OrderPlacedEvent event = jsonMapper.readValue(json, OrderPlacedEvent.class);
+		assertThat(event.eventId()).isNotBlank();
+		assertThat(event.orderId()).isEqualTo(order.getId());
+		assertThat(event.userId()).isEqualTo(1L);
+		assertThat(event.customerEmail()).isEqualTo("customer@certainlyinstock.local");
+		assertThat(event.customerName()).isEqualTo("Casey Customer");
+		assertThat(event.total()).isEqualByComparingTo("25.00");
+		assertThat(event.placedAt()).isBeforeOrEqualTo(Instant.now());
+		assertThat(event.items()).hasSize(2);
+		assertThat(event.items().get(0).productId()).isEqualTo(5L);
+		assertThat(event.items().get(0).category()).isEqualTo("Shoes");
+		assertThat(event.items().get(0).quantity()).isEqualTo(2);
+		assertThat(event.items().get(0).unitPrice()).isEqualByComparingTo("10.50");
+
+		assertThat(orderPlacedConsumer.receive(500)).as("exactly one message").isNull();
+	}
+
+	@Test
+	void eachOrderGetsItsOwnEventId() throws Exception {
+		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
+		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
+
+		String first = ((TextMessage) orderPlacedConsumer.receive(5000)).getText();
+		String second = ((TextMessage) orderPlacedConsumer.receive(5000)).getText();
+		assertThat(jsonMapper.readValue(first, OrderPlacedEvent.class).eventId())
+				.isNotEqualTo(jsonMapper.readValue(second, OrderPlacedEvent.class).eventId());
 	}
 
 	@Test
@@ -299,5 +376,10 @@ class CheckoutTests {
 		assertThat(orders.count()).isZero();
 		assertThat(payments.count()).isZero();
 		assertThat(calls).doesNotContain("DELETE /users/1/cart/items");
+		try {
+			assertThat(orderPlacedConsumer.receive(500)).as("no OrderPlaced message").isNull();
+		} catch (jakarta.jms.JMSException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 }

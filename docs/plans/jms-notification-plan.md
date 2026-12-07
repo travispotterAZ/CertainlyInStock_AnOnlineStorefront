@@ -2,7 +2,7 @@
 
 **Branch:** `jms_and_notification_service`
 **Owner:** Travis Potter (JMS workstream)
-**Status:** Phases 1, 2, 2a and 3 implemented — 2026-12-07 (see §12 for what differs from this plan)
+**Status:** Phases 1–4 implemented — 2026-12-07 (see §12 for what differs from this plan)
 
 ## 1. Goal and scope
 
@@ -290,7 +290,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - Through the gateway with real Keycloak tokens: GET stock 200 without a token; PUT 401 without a token, 403 as customer, 200 as admin, 400 for a negative qty; a new product starts at 0; delete at 0 stock → 204, with stock → 409.
 - Not yet done from Phase 2: the stock check at checkout (Phase 3) and the decrement (Phase 6).
 
-**Phase 3: done 2026-12-07** (not yet committed)
+**Phase 3: done 2026-12-07** (committed)
 
 - **Payments were never persisted.** `OrderRepository` was an in-memory `ConcurrentHashMap`, even though `Payment` is an `@Entity`. Converted it to `JpaRepository<Payment, Long>` with the same methods (`findByOrderId`, `findByUserId`), so `/api/payments` keeps working and its data now survives restarts.
 - **order-service had database support switched off** without the `database` profile (`spring.autoconfigure.exclude=DataSourceAutoConfiguration`), so the H2 settings under it were dead config. Removed the exclude: local runs and tests use in-memory H2, and Docker uses Postgres. Together with `config-repo/order-service.properties` (`ddl-auto=update`), `order_db` now has `payments`, `customer_orders`, `order_items`.
@@ -304,4 +304,16 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - In Docker through the gateway: empty cart → 400; checkout → 201 with Location, total 194.25 (2×22.00 + 150.25), cart emptied, `COMPLETED` payment; over-stock plus not-for-sale → 409 listing both; customer `GET /api/orders` → 403, admin → 200; no token → 401; the order and payment survive an order-service restart.
 - **Pre-existing bug, fixed**: `PUT /api/payments/{id}` went through `processPayment`, which sets `id = null`, so it created a new payment instead of updating. It now uses `OrderService.updatePayment`, which loads the payment, replaces its writable fields, and **keeps the original `transactionDate`**; an unknown id returns 404. Covered by `PaymentUpdateTests` (2 tests) and checked in Docker.
 - **Next**: Phase 4 publishes `OrderPlaced` after the transaction commits, right after the order is saved in `CheckoutService.checkout`.
+
+**Phase 4: done 2026-12-07** (not yet committed)
+
+- **Converter**: Spring Framework 7.0.9 has `JacksonJsonMessageConverter` (Jackson 3; `MappingJackson2MessageConverter` is gone). It's built from Boot's `JsonMapper`, so the message JSON matches the REST JSON (ISO `placedAt`, decimal prices). `_type=OrderPlaced` is mapped to `OrderPlacedEvent`.
+- **Publishing**: `CheckoutService` raises `OrderPlacedEvent` inside the checkout `TransactionTemplate`. `OrderEventPublisher` is a `@TransactionalEventListener(AFTER_COMMIT)` that calls `jmsTemplate.convertAndSend("orders.placed", event)`. A `JmsException` is logged, not thrown, so a broker outage never fails a checkout that was already saved. Names live in `messaging/OrderEvents`.
+- **Topic**: `spring.jms.pub-sub-domain=true`. A topic drops messages that have no subscription, so Phase 5/6 must create durable subscriptions before the demo.
+- **Tests**: `artemis-jakarta-server` (test scope) gives Boot an embedded broker. `CheckoutTests` subscribes to the real topic before each test and checks one message per checkout: the `_type` property, the JSON round-trip into `OrderPlacedEvent`, a unique `eventId` per order, and no message on 400/409. `OrderEventPublisherTests` (Mockito) checks that a broker failure is swallowed. 24/24 pass.
+- **Docker**: new `x-artemis-environment` anchor (`SPRING_ARTEMIS_MODE=native`, `SPRING_ARTEMIS_BROKER_URL=tcp://artemis:61616`, credentials). order-service also `depends_on` artemis healthy. Boot's JMS health indicator makes `/actuator/health` DOWN when the broker is unreachable or refuses the login.
+- **Found and fixed (already existed): order-service's whole `application.properties` was ignored in Docker.** Spring Boot only treats `#---` as a document separator when the lines directly above and below it are **not comments**. The line below was a comment, so the file was one document and `spring.config.activate.on-profile=!database` switched off **all** of it whenever `database` was active (every Docker run). Docker only worked because env vars happened to override the properties that mattered. It surfaced as `AMQ229031 ... Username: null`. Fixed with a blank line above `#---` and the activation line directly below it. Verified locally: with the `database` profile, the file's port 8085 and Artemis credentials now apply.
+- **Same latent pattern in auth-service, user-service and cart-service** (a comment directly under `#---`). Not changed: outside this workstream. Each owner should check whether their file's base settings are silently ignored under the `database` profile.
+- **Verified in Docker**: checkout → 201 (order 2); order-service logged `Published OrderPlaced for order 2 to topic orders.placed`; Artemis's CLI consumer on `topic://orders.placed` received the JSON with all fields. Trace ids show in the publisher log line (Phase 7 will check spans across the broker).
+- **Dev-environment note**: restarting order-service (and my throwaway probe container) left stale instances in Eureka. The gateway round-robined onto a dead IP (`NoRouteToHostException`, 500). They were removed with `DELETE /eureka/apps/ORDER-SERVICE/{instanceId}` on each peer. Normal restarts clear within about 90 s; a killed container can linger longer.
 

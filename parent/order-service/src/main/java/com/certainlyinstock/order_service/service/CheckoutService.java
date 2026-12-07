@@ -5,6 +5,7 @@ import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -26,6 +27,7 @@ import com.certainlyinstock.order_service.entity.CustomerOrder;
 import com.certainlyinstock.order_service.entity.OrderItem;
 import com.certainlyinstock.order_service.entity.Payment;
 import com.certainlyinstock.order_service.exception.CheckoutRejectedException;
+import com.certainlyinstock.order_service.messaging.OrderPlacedEvent;
 import com.certainlyinstock.order_service.repository.CustomerOrderRepository;
 import com.certainlyinstock.order_service.repository.OrderRepository;
 
@@ -36,7 +38,9 @@ import com.certainlyinstock.order_service.repository.OrderRepository;
  * <li>Read the cart from cart-service (empty: 400).</li>
  * <li>Read each product's price and stock from product-service. Out of stock without
  * backorder, not for sale, or deleted: 409 listing every problem; nothing is saved.</li>
- * <li>Save the order and its payment in one database transaction.</li>
+ * <li>Save the order and its payment in one database transaction, and raise
+ * {@link OrderPlacedEvent}. It is published to the JMS topic only after that transaction
+ * commits (OrderEventPublisher).</li>
  * <li>Clear the cart. If that fails the order still stands (it is already saved and paid),
  * so the failure is only logged.</li>
  * </ol>
@@ -57,15 +61,17 @@ public class CheckoutService {
 	private final CustomerOrderRepository orderRepository;
 	private final OrderRepository paymentRepository;
 	private final TransactionTemplate transactionTemplate;
+	private final ApplicationEventPublisher eventPublisher;
 
 	public CheckoutService(CartClient cartClient, ProductClient productClient,
 			CustomerOrderRepository orderRepository, OrderRepository paymentRepository,
-			PlatformTransactionManager transactionManager) {
+			PlatformTransactionManager transactionManager, ApplicationEventPublisher eventPublisher) {
 		this.cartClient = cartClient;
 		this.productClient = productClient;
 		this.orderRepository = orderRepository;
 		this.paymentRepository = paymentRepository;
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
+		this.eventPublisher = eventPublisher;
 	}
 
 	public OrderResponse checkout(Long userId, Jwt jwt, CheckoutRequest request) {
@@ -91,6 +97,8 @@ public class CheckoutService {
 			CustomerOrder persisted = orderRepository.save(order);
 			paymentRepository.save(new Payment(persisted.getId(), userId, persisted.getTotal(), paymentMethod,
 					PAYMENT_COMPLETED));
+			// Delivered to OrderEventPublisher only once this transaction commits.
+			eventPublisher.publishEvent(OrderPlacedEvent.from(persisted));
 			return persisted;
 		});
 		log.info("Order {} placed for user {}: {} item(s), total {}", saved.getId(), userId,
