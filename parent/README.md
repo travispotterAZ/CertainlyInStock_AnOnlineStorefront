@@ -252,7 +252,7 @@ work once. Keycloak's own "Forgot password?" link on its login page does the sam
 | --- | --- |
 | auth-service | `/register` and `/password-reset` are public; everything else needs a token |
 | user-service | `create`: ADMIN or SERVICE (auth-service's account); all other endpoints: ADMIN |
-| product-service | `GET` is public; create, update and delete: ADMIN |
+| product-service | `GET` (products and stock) is public; create, update, delete and setting stock: ADMIN |
 | cart-service | CUSTOMER or ADMIN |
 | payment / order service | CUSTOMER or ADMIN; list all, update and delete payments: ADMIN |
 
@@ -394,12 +394,26 @@ a scale. `status` is `BOOLEAN` / `Boolean`; the dates are `DATE` / `LocalDate`.
 Category and image use unrestricted `VARCHAR` / `String`. PostgreSQL folds the
 unquoted table and column names to lowercase (for example, `product.date_added`).
 
+### Inventory (stock)
+
 Inventory has one row per product: `pid` is both its primary key and a foreign key
-to `product.pid`, `qty` is `INTEGER`, and `backorder` is `BOOLEAN`. A product referenced
-by inventory cannot be deleted; the API returns 409. Inventory has no CRUD endpoints yet.
+to `product.pid`, `qty` is `INTEGER`, and `backorder` is `BOOLEAN` (when true, the product
+may be ordered beyond its stock). Creating a product also creates its row with `qty` 0.
+
+| Method | Path | Who | Result |
+| --- | --- | --- | --- |
+| GET | `/products/{pid}/stock` | Anyone | `{"pid":1,"qty":25,"backorder":false}` |
+| PUT | `/products/{pid}/stock` | ADMIN | Sets the level; body `{"qty":25,"backorder":false}` |
+
+`qty` is required and may not be negative (400); `backorder` defaults to false. A product
+with no inventory row (created before inventory existed) reports `qty` 0, and PUT creates
+its row. Unknown products return 404.
+
+Deleting a product also deletes its inventory row, but only when its stock is 0: a
+product that still has stock returns 409. Set its stock to 0 first.
 
 Run product tests with `./mvnw -f product-service/pom.xml test` from this directory.
 The CRUD integration tests use H2 in PostgreSQL mode and the same external SQL file;
-they do not require Docker or Config Server. Both product test classes activate
+they do not require Docker or Config Server. The product test classes activate
 the `test` profile to use an isolated H2 database rather than the running PostgreSQL
 database.
