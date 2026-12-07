@@ -116,8 +116,10 @@ Server. Product service always requires a database:
 - Config Server is optional. The services try `http://localhost:8888` and continue
   if it is unavailable. Set `CONFIG_SERVER_URL` to use another address. Connection
   warnings are expected when the server is not running.
-- For auth, user, cart, and order, database auto-configuration is disabled unless
-  the Spring profile `database` is active.
+- For auth, user, and cart, database auto-configuration is disabled unless
+  the Spring profile `database` is active. Order service instead uses an in-memory H2
+  database without that profile (checkout needs one); its orders and payments are lost on
+  restart.
 - Product service connects to `jdbc:postgresql://localhost:5432/product_db` by default,
   using the Compose development credentials (`postgres` / `password`). Override
   `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, and
