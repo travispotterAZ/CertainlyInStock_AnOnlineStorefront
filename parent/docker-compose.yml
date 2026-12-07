@@ -27,8 +27,9 @@ x-discovery-dependencies: &discovery-dependencies
 
 x-service-dependencies: &service-dependencies
   <<: *discovery-dependencies
-  database:
-    condition: service_healthy
+  # db-init only completes once the database is up and every schema script has run.
+  db-init:
+    condition: service_completed_successfully
 
 x-service-healthcheck: &service-healthcheck
   test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health"]
@@ -60,14 +61,31 @@ services:
       POSTGRES_DB: postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
-      - ./database:/docker-entrypoint-initdb.d/database:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
+
+  # One-shot setup, run on every `up`: creates any missing service databases and applies
+  # the product_db schema and demo data. All scripts are idempotent (see database/run-all.sql),
+  # so this works on a fresh volume and on an existing one without wiping data.
+  db-init:
+    image: postgres:17
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      PGHOST: database
+      PGUSER: postgres
+      PGPASSWORD: password
+      # Hide the "already exists, skipping" notices that idempotent re-runs produce.
+      PGOPTIONS: "-c client_min_messages=warning"
+    volumes:
+      - ./database:/sql:ro
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", "/sql/run-all.sql"]
+    restart: "no"
 
   configserver:
     build: ./configserver

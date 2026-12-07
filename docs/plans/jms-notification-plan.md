@@ -1,0 +1,292 @@
+# JMS, Notification & Inventory — Implementation Plan
+
+**Branch:** `jms_and_notification_service`
+**Owner:** Travis Potter (JMS workstream)
+**Status:** Phases 1, 2 and 2a implemented — 2026-12-07 (see §12 for what differs from this plan)
+
+## 1. Goal and scope
+
+Phase 3 requires us to **"Demonstrate the use of JMS"** in the final video. This workstream delivers an end-to-end asynchronous flow with **one event and two independent consumers**:
+
+> Customer checks out → order-service checks stock and saves a real order → publishes `OrderPlaced` to a JMS **topic** → **notification-service** emails an order confirmation (captured by Mailpit) **and** **product-service** decrements inventory.
+
+In scope:
+
+- An ActiveMQ Artemis broker in docker-compose
+- A real checkout in order-service (today it only stores `Payment` rows, so there's no "order placed" moment to publish)
+- Inventory in product-service: stock levels, admin stock management, a stock check at checkout, and a stock decrement when the event arrives
+- A JMS producer in order-service, plus two consumers: a new **notification-service** and product-service
+- Simple HTML order-confirmation email over SMTP to Mailpit
+- Traces that carry across the broker, so Zipkin shows one trace fanning out to both consumers
+- This workstream's Postman collection, README section, and video segment
+
+Out of scope: Gatling scenarios (Gatling workstream), cloud deployment of the new containers (cloud workstream; see §11).
+
+## 2. Decisions (agreed 2026-12-07)
+
+| # | Question | Decision | Why |
+|---|---|---|---|
+| 1 | Which broker? | **ActiveMQ Artemis** | The rubric says JMS, and Artemis is a native JMS broker that Spring Boot sets up. RabbitMQ is AMQP. |
+| 2 | Queue or topic? | **Topic `orders.placed`, with a durable subscription per consumer** | We first chose a queue for a single consumer. Adding inventory gives two consumers that each need every message. A queue would split messages between them, so it's now a topic. A durable subscription keeps messages for a consumer while it's down. |
+| 3 | Checkout route | **New `/api/orders` gateway route** | Keeps orders separate from `/api/payments` |
+| 4 | Customer email source | **`email` claim in the caller's JWT** | Already available at checkout. user-service reads are admin-only. Confirm the claim is in Keycloak's access token. |
+| 5 | User ID source | **Path parameter** (`/checkout/{userId}`), same as cart-service | Consistent APIs. Known limitation: no check that the path ID belongs to the token's user (§9). |
+| 6 | Notification storage | **`notification` table in `notification_db`** | 3-layer stack like the other services, skips duplicate messages, gives Postman something to query |
+| 7 | Broker down at checkout | **Publish after commit; log an error if the send fails; document the gap** | A transactional outbox is out of scope. Publishing after commit avoids announcing an order that rolled back. |
+| 8 | Message class sharing | **Each service has its own `OrderPlacedEvent` record; JSON with logical type id `OrderPlaced`** | No shared jar tying the services' builds together |
+| 9 | Eureka and gateway for notification-service | **Yes, both** | Consistent with other services; reachable from Postman; traces start at the gateway |
+| 10 | Email format | **Simple HTML** | Readable in the Mailpit demo without much effort |
+| 11 | Inventory | **In scope for this workstream** | The README promises stock management, `product.sql` already has an `inventory` table, and it makes the JMS demo stronger |
+| 12 | SMTP in the cloud | **Mailpit** (cloud deployment exposes its UI) | No secrets or provider setup. SMTP settings stay env-var driven anyway. |
+| 13 | Gatling hitting checkout | Not our call (Gatling workstream). We'll tell them checkout sends email and decrements stock. | — |
+| 14 | Postman | **One collection per workstream.** Ours is described in §8. | — |
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+    Client[Postman / Gatling]
+    GW[API gateway]
+    ORD[order-service]
+    CART[cart-service]
+    PROD[product-service<br/>+ inventory]
+    MQ[(Artemis<br/>topic orders.placed)]
+    NOTIF[notification-service]
+    MP[Mailpit<br/>SMTP 1025 / UI 8025]
+    ZK[Zipkin]
+
+    Client -- POST /api/orders/checkout/userId --> GW --> ORD
+    ORD -- GET cart, then clear it --> CART
+    ORD -- GET price + stock --> PROD
+    ORD -- OrderPlaced JSON --> MQ
+    MQ -- "subscription: notification" --> NOTIF
+    MQ -- "subscription: inventory" --> PROD
+    NOTIF -- SMTP --> MP
+    ORD -.-> ZK
+    NOTIF -.-> ZK
+    PROD -.-> ZK
+```
+
+**Synchronous vs. asynchronous:** checkout checks stock **synchronously** and returns 409 if there isn't enough, so we never accept an order we know we can't fill. The stock **decrement** and the email happen **asynchronously** after the order is saved. Two customers checking out the last unit at the same moment could both pass the check. That's eventual consistency; we document it rather than solve it (§9).
+
+## 4. Current state (what we build on)
+
+- **order-service**: only `Payment` (orderId, userId, amount, method, status, date) with CRUD at `/api/payments`. `orderId` is a value the client makes up. It has `CartClient` (load-balanced `RestClient` + bearer-token propagation) and `GET /api/payments/checkout-preview/{userId}`.
+- **cart-service**: `GET /users/{userId}/cart` returns `productId` + `quantity` only, with **no prices**. `DELETE /users/{userId}/cart/items` clears the cart.
+- **product-service**: CRUD at `/certainlyinstock/product-service/products`; writes are admin-only. **Products have no name field** (pid, category, image, price, status, dates). `ddl-auto=validate`, and tables are defined in `parent/database/product.sql`, which **already defines `inventory (pid, qty, backorder)`** that no code uses.
+- **Mailpit**: running in docker-compose, SMTP `mailpit:1025`, UI `localhost:8025`.
+- **Tracing**: Micrometer + Zipkin configured for all services through config-repo `application.properties`.
+- **Gateway**: route files `api-gateway.properties` and `api-gateway-docker.properties` must stay in sync (`RouteFilesInSyncTest`).
+- **Database init** (checked 2026-12-07):
+  - `init.sql` creates one database per service and only runs on an **empty** Postgres volume.
+  - `database/product.sql` is **not** run automatically. `parent/README.md` has a manual `docker compose exec database psql ... -f /docker-entrypoint-initdb.d/database/product.sql` step, and Compose mounts `database/` for exactly that reason. The README's rule is: *keep future schema changes in separate SQL migrations instead of resetting the data volume.*
+  - product-service tests also load `product.sql` into **H2 (PostgreSQL mode)**: the pom copies it to `classpath:db/product.sql`. Anything added to `product.sql` must work in H2 and also runs in every test.
+  - Demo products are currently created through the Products Postman collection, not SQL, so existing databases have products **with no inventory rows**.
+  - **order-service in Docker has no schema strategy. Confirmed 2026-12-07: `order_db` has zero tables.** Its `ddl-auto=update` sits in the `!database` profile section, but Docker runs with `SPRING_PROFILES_ACTIVE=database`, and there's no `order-service.properties` in config-repo, so Boot defaults to `ddl-auto=none` on Postgres. The existing `/api/payments` endpoints can't work in Docker today.
+  - Current local data: `product_db` has 11 products and **0 inventory rows**. `auth_db` is empty (expected; auth-service stores nothing).
+
+## 5. Message contract
+
+Topic: `orders.placed` · Type id: `OrderPlaced` · Body (JSON):
+
+```json
+{
+  "eventId": "6f1c2b0e-...",
+  "orderId": 42,
+  "userId": 7,
+  "customerEmail": "customer@certainlyinstock.local",
+  "customerName": "Casey Customer",
+  "items": [ { "productId": 3, "category": "Electronics", "quantity": 2, "unitPrice": 19.99 } ],
+  "total": 39.98,
+  "placedAt": "2026-12-07T18:30:00Z"
+}
+```
+
+Durable subscriptions: `notification-service` and `inventory` (product-service). Tracing headers travel as JMS message properties, added by Micrometer.
+
+## 6. Implementation phases
+
+Each phase ends with something runnable, so we can commit and check in after each one.
+
+### Phase 1: Broker in docker-compose
+- Add an `artemis` service (`apache/activemq-artemis`) with ports `61616` (JMS) and `8161` (web console), credentials from env vars, and a healthcheck.
+- Add the shared env vars `SPRING_ARTEMIS_BROKER_URL=tcp://artemis:61616`, `SPRING_ARTEMIS_USER`, and `SPRING_ARTEMIS_PASSWORD` for order, product, and notification services.
+- Configure redelivery (delay, max attempts) and the dead-letter address (`DLQ`) in Artemis.
+- **Done when:** the Artemis console loads at `localhost:8161`.
+
+### Phase 2: Inventory in product-service (REST part)
+- `Inventory` entity mapped to the existing `inventory` table (pid, qty, backorder), plus a repository.
+- When a product is created, also create its inventory row (qty 0). Deleting a product must delete its inventory row first, because of the foreign key.
+- Endpoints:
+  - `GET /certainlyinstock/product-service/products/{pid}/stock`, readable by any authenticated user. Used by checkout.
+  - `PUT /certainlyinstock/product-service/products/{pid}/stock` (ADMIN), to set qty and backorder.
+- **Automatic DB setup:** a one-shot `db-init` container runs every database's SQL on **every** `docker compose up`. Every script is idempotent, so it works on fresh and existing volumes and nobody runs `psql` by hand or wipes data. Details in Phase 2a.
+- Add `processed_order_event (event_id PRIMARY KEY, processed_at)` to `database/product.sql` (`IF NOT EXISTS`, valid in both H2 and Postgres).
+- **Done when:** an admin can set stock, anyone logged in can read it through the gateway, the product-service tests still pass on H2, and `docker compose up` twice in a row changes nothing the second time.
+
+### Phase 2a: Automatic database setup (`db-init`)
+
+**Why not the alternatives:**
+- Postgres's built-in `docker-entrypoint-initdb.d` only runs on an empty volume, so it would never reach the team's existing databases.
+- Flyway is the "proper" tool, but it can't create the databases themselves, would need baselining on databases where `product.sql` was applied by hand, and changes how the H2 tests build their schema. That's more moving parts than this phase needs.
+
+**How it works:**
+- docker-compose gets a new service:
+  ```yaml
+  db-init:
+    image: postgres:17
+    depends_on:
+      database: { condition: service_healthy }
+    environment:
+      PGHOST: database
+      PGUSER: postgres
+      PGPASSWORD: password
+    volumes:
+      - ./database:/sql:ro
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", "/sql/run-all.sql"]
+    restart: "no"
+  ```
+- `x-service-dependencies` switches from `database: service_healthy` to `db-init: service_completed_successfully`. That's one line, because every service uses the anchor. Services start only after setup succeeds; if a script fails, `docker compose up` stops and shows the psql error.
+- `database/run-all.sql` is a plain psql script, so no shell script (and no Windows CRLF line-ending trouble):
+  1. Creates each missing database idempotently: `SELECT 'CREATE DATABASE order_db' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'order_db')\gexec`, repeated for auth, user, product, cart, order, and **notification**. This replaces `init.sql`.
+  2. `\connect product_db` → `\ir product.sql` → `\ir product-seed.sql`
+- `product.sql` becomes idempotent: `CREATE TABLE IF NOT EXISTS`. That's still valid for the H2 tests, which keep loading it as before.
+- `product-seed.sql` is dev demo data that tests never load:
+  - Inserts a few demo products **only if the `product` table is empty** (your 11 existing products are left alone).
+  - `INSERT INTO inventory (pid, qty, backorder) SELECT pid, 25, false FROM product ON CONFLICT (pid) DO NOTHING`. Every product gets starting stock once, and stock an admin has changed is never overwritten.
+  - Inserts never hard-code `pid`, so the identity sequence stays correct.
+- Remove the two `docker-entrypoint-initdb.d` mounts from the `database` service (one setup path, not two) and delete `init.sql`.
+- Other services' tables: cart, user, order, and notification are created by Hibernate (`ddl-auto=update`), so `db-init` only needs to create their databases.
+- README: replace the manual `psql` section with "`docker compose up` sets up all databases automatically", plus a note on adding new SQL (append it to `run-all.sql` and keep it idempotent).
+- **Done when:** on the existing volume, `docker compose up` creates `notification_db`, gives all 11 products stock, and leaves the products untouched. On a fresh volume (test with a throwaway project name, `docker compose -p dbtest up`), everything is created from scratch. A second `up` changes nothing.
+
+### Phase 3: Real checkout in order-service
+- First, fix the empty `order_db` (§4) by adding `config-repo/order-service.properties` with `spring.jpa.hibernate.ddl-auto=update`, matching how cart-service and user-service dev profiles work. Hibernate then creates `payment` and the new order tables, with no SQL files for order_db. This also fixes the existing `/api/payments` endpoints in Docker.
+- New entities `CustomerOrder` (id, userId, customerEmail, status `PLACED`, total, createdAt) and `OrderItem` (productId, category, quantity, unitPrice), plus a repository. The entity is named `CustomerOrder` because `order` is a reserved word in SQL.
+- New `ProductClient` (reuses the load-balanced builder and token propagation) that reads price and stock.
+- `OrderService.checkout(userId, jwt)`:
+  1. Read the cart. Empty → 400.
+  2. For each line, read price and stock. Not enough stock (and backorder off) → 409 listing the products.
+  3. Save the order and a `Payment` (status `COMPLETED`) in one transaction.
+  4. Clear the cart.
+  5. Publish `OrderPlaced` after commit (Phase 4).
+- Endpoints on the new `/api/orders` route (added to both gateway route files):
+  - `POST /api/orders/checkout/{userId}` (CUSTOMER/ADMIN) → 201 with the order
+  - `GET /api/orders/{id}`, `GET /api/orders/user/{userId}` (CUSTOMER/ADMIN)
+  - `GET /api/orders` (ADMIN)
+- Leave the existing `/api/payments` endpoints alone.
+- **Done when:** checkout through the gateway creates an order and empties the cart, and an over-stock order gets 409.
+
+### Phase 4: JMS producer (order-service)
+- Add `spring-boot-starter-artemis` and set `spring.jms.pub-sub-domain=true` (topic).
+- Configure a Jackson JSON `MessageConverter` (Spring Framework 7 / Jackson 3 version; check the class name for Boot 4.1) with type id property `_type` mapped to `OrderPlaced`.
+- `OrderEventPublisher` calls `jmsTemplate.convertAndSend("orders.placed", event)`, triggered by `@TransactionalEventListener(phase = AFTER_COMMIT)`. If the send fails, log an error (decision 7).
+- **Done when:** after checkout, the Artemis console shows a message on `orders.placed`. If no subscriptions exist yet, the message is dropped. That's expected; Phases 5–6 create the subscriptions.
+
+### Phase 5: notification-service (new module)
+- Generate it to match the existing services: Spring Boot 4.1.1, Java 21, package `com.certainlyinstock.notification_service`, Dockerfile, `.dockerignore`, mvnw. Add it to `parent/pom.xml` modules if the other services are listed there.
+- Dependencies: webmvc, actuator, artemis, mail, thymeleaf (for the HTML template), data-jpa + postgres (H2 for tests), config client, Eureka client, oauth2 resource server, zipkin.
+- Layers:
+  - `OrderPlacedListener`: `@JmsListener(destination = "orders.placed", subscription = "notification-service")` on a container factory set up for a durable topic subscription (`pubSubDomain`, `subscriptionDurable`, a fixed client id) → `NotificationService`
+  - `NotificationService`: skip it if `orderId` was already notified; otherwise render and send the email and save a `Notification` row (orderId, recipient, subject, status `SENT`/`FAILED`, sentAt).
+  - `EmailSender`: `JavaMailSender` + `MimeMessageHelper`, simple HTML from a Thymeleaf template (order #, item table, total).
+  - `NotificationController`: `GET /api/notifications` (ADMIN), `GET /api/notifications/order/{orderId}`.
+- Error handling: if a send fails, the listener throws → Artemis redelivers → after max attempts the message goes to `DLQ`.
+- Config: `notification-service.properties` in config-repo. Mail settings are env vars only (`SPRING_MAIL_HOST=mailpit`, `SPRING_MAIL_PORT=1025`). `notification_db` is created by `db-init` (Phase 2a). Add the service to docker-compose (depends on artemis, mailpit, db-init, configserver/eureka), and add the gateway route `/api/notifications/**`.
+- **Done when:** a checkout produces an HTML email in Mailpit and a row in `notification_db`.
+
+### Phase 6: Inventory consumer (product-service)
+- Add `spring-boot-starter-artemis` and the same JSON converter / type-id mapping.
+- `OrderPlacedInventoryListener`: `@JmsListener(destination = "orders.placed", subscription = "inventory")`, durable topic subscription.
+- In one transaction, decrement `qty` for each item. If qty would go negative: with backorder on, allow it (or floor it at 0 and log, depending on what the team decides backorder means); otherwise log a warning and floor at 0.
+- Duplicate deliveries: keep a small `processed_order_event (event_id)` table in product_db and skip events already seen, so a redelivery doesn't decrement stock twice.
+- **Done when:** checking out 2 units lowers `GET .../stock` by 2, and the email still arrives. One message, two consumers.
+
+### Phase 7: Tracing across the broker
+- Confirm Boot instruments `JmsTemplate` and both listener containers with Micrometer observations. Enable observation on the listener container factories explicitly if their spans are missing.
+- **Done when:** one Zipkin trace shows gateway → order-service → cart/product calls → JMS send → **two** receive spans (notification-service, product-service) → SMTP send.
+- Share the findings with the tracing workstream.
+
+### Phase 8: Tests
+- **product-service:**
+  - Stock endpoints and security rules.
+  - Listener decrements stock, a duplicate `eventId` is ignored, and qty never goes below 0 without backorder.
+- **order-service:**
+  - Checkout unit test (mock `CartClient`, `ProductClient`, `JmsTemplate`): total is correct, cart is cleared, the event is published.
+  - Empty cart → 400; not enough stock → 409, with no order saved and nothing published.
+  - Extend `SecurityRulesTests`.
+- **notification-service:**
+  - With a mocked `JavaMailSender`: the HTML contains the order details, a duplicate `orderId` is ignored, and a failed send → `FAILED` and a rethrow.
+- **Optional:** embedded Artemis integration test (`artemis-jakarta-server` test dependency) to check that one message reaches both subscriptions.
+- All existing tests still pass, including `RouteFilesInSyncTest`.
+
+### Phase 9: Deliverables for this workstream
+- Postman collection (§8), README section (architecture, URLs: Artemis console `:8161`, Mailpit `:8025`, Zipkin `:9411`, reset steps), and the video segment (§10).
+
+## 7. Files touched (expected)
+
+| Area | Files |
+|---|---|
+| Compose and DB | `parent/docker-compose.yml` (new `db-init`, dependency anchor, remove initdb mounts), delete `parent/init.sql`, `parent/database/product.sql` (idempotent + `processed_order_event`), new `parent/database/run-all.sql`, new `parent/database/product-seed.sql`, `parent/README.md` DB section |
+| Config | `config-repo/order-service*.properties` (create if missing), `config-repo/notification-service.properties`, product-service JMS settings, both gateway route files |
+| product-service | `pom.xml`, `model/Inventory`, `repository/InventoryRepository`, stock endpoints, `messaging/OrderPlacedEvent`, `messaging/OrderPlacedInventoryListener`, `config/JmsConfig`, tests |
+| order-service | `pom.xml`, `entity/CustomerOrder`, `entity/OrderItem`, `repository/CustomerOrderRepository`, `client/ProductClient`, `messaging/OrderPlacedEvent`, `messaging/OrderEventPublisher`, `config/JmsConfig`, `controller/CustomerOrderController`, checkout service, tests |
+| notification-service | new module (everything) |
+| Docs | `README.md`, `postman/CertainlyInStock-Orders-JMS.postman_collection.json`, this plan |
+
+## 8. Postman collection: `CertainlyInStock-Orders-JMS`
+
+Postman sends requests and checks the responses. It can't see the broker or the inbox directly, so the collection proves the asynchronous effects by querying the services afterward. Collection variables hold the gateway URL, tokens, `userId`, `productId`, and `orderId`. Test scripts pass values between requests and assert on them, so the whole thing runs in one go with the Collection Runner.
+
+| Folder | Requests | What it proves |
+|---|---|---|
+| **0. Setup** | Get admin token · get customer token (Keycloak) · admin sets stock on a product (`PUT .../stock`) · read stock and save it as `stockBefore` | Inventory management works and is admin-only |
+| **1. Happy path** | Add item(s) to cart · `POST /api/orders/checkout/{userId}` (assert 201, save `orderId`) · `GET /api/orders/{orderId}` · `GET` cart (assert empty) | Real checkout: order saved, cart cleared |
+| **2. Async results** | Wait about 2 s (pre-request delay) · `GET .../stock` (assert `stockBefore − qty`) · `GET /api/notifications/order/{orderId}` (assert `SENT`) · optional: Mailpit's REST API `GET localhost:8025/api/v1/search?query=...` (assert the email exists) | One JMS message reached **both** consumers. The Mailpit call checks email delivery from Postman, without opening the UI. |
+| **3. Error cases** | Checkout with an empty cart → 400 · quantity above stock → 409 · customer calls `GET /api/orders` → 403 · customer calls `PUT .../stock` → 403 · no token → 401 | Validation and security rules |
+| **4. Admin views** | `GET /api/orders` (all) · `GET /api/notifications` (all) | Admin endpoints |
+
+The asynchronous-delivery demo (stop notification-service, check out, restart it) is done live in the video rather than in Postman, because Postman can't stop containers.
+
+## 9. Risks, gotchas, and known limitations
+
+- **Boot 4 / Spring Framework 7 API changes**: Jackson 3 message-converter class names and some auto-configuration packages moved. Check against Boot 4.1 docs.
+- **Durable subscriptions need stable names**: each consumer needs a fixed client id and subscription name. Scaling notification-service to 2+ instances would need *shared* durable subscriptions. One instance each is fine for this phase.
+- **Messages sent before a subscription exists are lost**: start the stack once so both subscriptions get created before demoing.
+- **Overselling race**: two checkouts can both pass the stock check for the last unit. Accepted and documented (eventual consistency).
+- **Database setup**: handled automatically by `db-init` (Phase 2a) on every `up`, for fresh and existing volumes. The rule going forward is that every SQL script must be idempotent; a non-idempotent script would fail the second `up` and block the whole stack. notification-service uses `ddl-auto=update` like order-service. Nobody needs `down -v`.
+- **Gatling**: each checkout sends an email and decrements stock. Mailpit only keeps recent messages, so email is fine; the Gatling owner should give test products plenty of stock or use backorder.
+- **Cloud**: adds the Artemis and notification-service containers, and Mailpit's UI must be reachable there (decision 12). Coordinate early.
+- **No ownership checks (already the case today)**: no service checks that `{userId}` belongs to the token's user.
+
+## 10. Video segment script (JMS, about 2–3 minutes)
+
+1. Show the architecture diagram (§3): one topic, two subscribers.
+2. Postman: admin sets stock to 10, the customer adds 2 to the cart and checks out → 201.
+3. Mailpit UI: the HTML order confirmation arrives. Postman: stock is now 8. One message, two consumers.
+4. Artemis console: the `orders.placed` address and its two durable subscriptions.
+5. Zipkin: the checkout trace with the send span and two receive spans.
+6. **Async delivery:** `docker compose stop notification-service` → check out again → still 201, and stock still drops (product-service got it). The Artemis console shows 1 message held for the notification subscription. Start the service → the email arrives.
+
+## 11. Hand-offs to other workstreams
+
+- **Gatling**: `POST /api/orders/checkout/{userId}` crosses 4 services plus the broker. It's the best endpoint for tracing under load, but it has side effects (email, stock).
+- **Tracing**: we'll confirm JMS spans in Phase 7 and share how they were enabled.
+- **Cloud**: two more containers (Artemis, notification-service); Mailpit's UI must be exposed; a new `notification_db` database.
+
+## 12. Implementation notes (what differs from the plan)
+
+**Phases 1, 2, 2a: done 2026-12-07** (branch `jms_and_notification_service`, not yet committed)
+
+- **Artemis**: pinned to `apache/activemq-artemis:2.44.0-alpine`. Redelivery (2 s delay, 5 attempts) and the `DLQ` address are set in `parent/artemis/broker.properties`, which the image copies into its config only when the container is first created; recreate the container after changing it. The shared `SPRING_ARTEMIS_*` env vars are deferred to Phase 4, when the first service actually uses JMS.
+- **Stock reads are public**, not "any authenticated user". product-service already permits all `GET /products/**`, and stock is catalog information. Checkout doesn't need a token to read it.
+- **Deleting a product**: allowed when its stock is 0 (the inventory row is removed with it); 409 when stock is above 0. This keeps the original intent of the existing test (products with inventory are protected), renamed to `productWithStockCannotBeDeleted`. It now updates the auto-created row instead of inserting one.
+- **`processed_order_event`** moved to Phase 6, where it's first used.
+- **`init.sql` deleted**; `db-init` runs `database/run-all.sql`, which creates all 6 databases. The `docker-entrypoint-initdb.d` mounts are gone. `PGOPTIONS=-c client_min_messages=warning` hides the "already exists" notices on re-runs.
+- **Verified**:
+  - The existing volume got `notification_db` and 25 stock for all 11 products, with the products untouched; a second run changed nothing.
+  - A fresh volume (`-p dbtest`) got all 6 databases plus 5 demo products with stock, and the identity sequence still works.
+  - 16/16 product-service tests pass, including 8 new `InventoryTests`.
+  - Through the gateway with real Keycloak tokens: GET stock 200 without a token; PUT 401 without a token, 403 as customer, 200 as admin, 400 for a negative qty; a new product starts at 0; delete at 0 stock → 204, with stock → 409.
+- Not yet done from Phase 2: the stock check at checkout (Phase 3) and the decrement (Phase 6).
+

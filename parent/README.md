@@ -27,13 +27,14 @@ executable JAR in a Java 21 runtime image. No local JAR build is required.
 | keycloak (login, tokens, admin console) | 8180 |
 | mailpit (dev email inbox: web UI / SMTP) | 8025 / 1025 |
 | artemis (JMS broker: web console / JMS) | 8161 / 61616 |
+| zipkin (traces) | 9411 |
 
 All Java containers listen on port 8080 internally. Config Server uses its bundled
 `config-repo` with the `native` profile. It waits for PostgreSQL. The three Eureka
 peers then load `eureka-server.properties` and their respective `peer1`, `peer2`, or
 `peer3` configuration from Config Server. Each peer registers with and replicates
 to the other two; they start concurrently without depending on each other's health.
-The application services wait for PostgreSQL, Config Server, and all three peers.
+The application services wait for database setup (`db-init`, below), Config Server, and all three peers.
 The gateway waits for Config Server and the peers. Compose enables the `database`
 profile and requires Config Server for the five application services.
 
@@ -57,28 +58,34 @@ View the dashboards at `http://localhost:8761`, `http://localhost:8762`, and
 curl -H 'Accept: application/json' http://localhost:8761/eureka/apps
 ```
 
-`init.sql` creates `auth_db`, `user_db`, `product_db`, `cart_db`, and `order_db`.
-The local database username is `postgres` and password is `password`.
-Apply `database/product.sql` to `product_db` once with the commands below to create
-the `product` and `inventory` tables. Table definitions live outside the services;
-Product JPA mappings validate the schema instead of creating or altering it.
-PostgreSQL data persists in the `postgres-data` volume. Initialization SQL runs
-only when that volume is empty; changing the SQL does not update existing data.
+### Database setup (automatic)
 
-For a fresh database or an existing volume whose `product_db` does not yet contain
-these tables, apply the schema once from this directory before starting the stack:
+There is nothing to run by hand. On every `docker compose up`, the one-shot `db-init`
+container runs `database/run-all.sql` against PostgreSQL and then exits; the
+application services start only after it succeeds. It:
 
-```sh
-docker compose up -d database
-docker compose exec database psql -U postgres -d product_db -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/database/product.sql
-```
+1. Creates any missing database: `auth_db`, `user_db`, `product_db`, `cart_db`,
+   `order_db`, and `notification_db`.
+2. Applies the `product_db` schema (`database/product.sql`: `product` and `inventory`).
+3. Loads demo data (`database/product-seed.sql`): five demo products, only if the
+   catalog is empty, and a stock row of 25 for every product that has none yet. Stock
+   that already exists, for example a level an admin has set, is never overwritten.
 
-The script is read from the `./database` folder that Compose mounts into the
-container, so the same command works in PowerShell, bash and cmd (a `< file` redirect
-does not work in PowerShell).
+This works on a fresh volume and on an existing one, so you never need to wipe data
+(`docker compose down -v`) to pick up schema changes. The local database username is
+`postgres` and password is `password`. Data persists in the `postgres-data` volume.
 
-This script creates new tables; it does not migrate existing tables. Keep future
-schema changes in separate SQL migrations instead of resetting the data volume.
+Only `product_db` has hand-written SQL; product-service's JPA mappings validate the schema
+instead of creating it. The other services' tables are created by Hibernate.
+
+**Adding SQL:** every script must be idempotent (`CREATE TABLE IF NOT EXISTS`,
+`INSERT ... ON CONFLICT DO NOTHING`, `WHERE NOT EXISTS`). A script that fails on its
+second run stops the whole stack from starting. Include new files from `run-all.sql`.
+`product.sql` is also loaded into H2 by the product-service tests, so it must use
+syntax that both PostgreSQL and H2 accept; keep demo data in `product-seed.sql`.
+
+If `db-init` fails, `docker compose up` stops and `docker compose logs db-init` shows the
+psql error.
 
 ### JMS broker (ActiveMQ Artemis)
 
