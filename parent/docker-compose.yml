@@ -151,6 +151,25 @@ services:
       - "8025:8025"   # web UI
       - "1025:1025"   # SMTP
 
+  # JMS broker. order-service publishes OrderPlaced to the orders.placed topic;
+  # notification-service and product-service each consume it on a durable subscription.
+  artemis:
+    image: apache/activemq-artemis:2.44.0-alpine
+    ports:
+      - "61616:61616"  # JMS (core protocol)
+      - "8161:8161"    # web console, log in as artemis/artemis
+    environment:
+      ARTEMIS_USER: artemis
+      ARTEMIS_PASSWORD: artemis
+    volumes:
+      - ./artemis/broker.properties:/var/lib/artemis-instance/etc-override/broker.properties:ro
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "61616"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
   auth-service:
     build: ./auth-service
     ports:

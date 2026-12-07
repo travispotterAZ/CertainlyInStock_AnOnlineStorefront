@@ -26,6 +26,7 @@ executable JAR in a Java 21 runtime image. No local JAR build is required.
 | database (PostgreSQL) | 5432 |
 | keycloak (login, tokens, admin console) | 8180 |
 | mailpit (dev email inbox: web UI / SMTP) | 8025 / 1025 |
+| artemis (JMS broker: web console / JMS) | 8161 / 61616 |
 
 All Java containers listen on port 8080 internally. Config Server uses its bundled
 `config-repo` with the `native` profile. It waits for PostgreSQL. The three Eureka
@@ -78,6 +79,15 @@ does not work in PowerShell).
 
 This script creates new tables; it does not migrate existing tables. Keep future
 schema changes in separate SQL migrations instead of resetting the data volume.
+
+### JMS broker (ActiveMQ Artemis)
+
+The Artemis console is at `http://localhost:8161/console` (log in as `artemis` /
+`artemis`). Services connect on `tcp://artemis:61616`. A message whose listener fails is
+redelivered after 2 seconds, up to 5 attempts, and then moved to the `DLQ` address
+(`artemis/broker.properties`). Those settings are copied in when the container is first
+created, so after changing them recreate the broker with
+`docker compose up -d --force-recreate artemis`.
 
 Check Config Server at `http://localhost:8080/auth-service/database` and application
 health at `http://localhost:8086/actuator/health` (gateway) or on each service's own port (8081–8085).
