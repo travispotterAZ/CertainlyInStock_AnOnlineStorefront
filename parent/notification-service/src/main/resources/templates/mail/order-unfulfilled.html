@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title th:text="'Order #' + ${shortage.orderId()} + ' could not be fulfilled'">Order could not be fulfilled</title>
+</head>
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; max-width: 600px;">
+    <h2 style="margin-bottom: 4px;">We're sorry, we couldn't fulfil your order</h2>
+    <p style="margin-top: 0;">
+        Hi <span th:text="${shortage.customerName() != null ? shortage.customerName() : 'there'}">Casey</span>,
+        some items in order <strong th:text="'#' + ${shortage.orderId()}">#42</strong> sold out before we could
+        reserve them, so we have cancelled the order. Nothing will be shipped.
+    </p>
+
+    <table style="border-collapse: collapse; width: 100%;">
+        <thead>
+            <tr style="background: #f2f2f2;">
+                <th style="text-align: left; padding: 6px; border-bottom: 1px solid #ccc;">Product</th>
+                <th style="text-align: right; padding: 6px; border-bottom: 1px solid #ccc;">Ordered</th>
+                <th style="text-align: right; padding: 6px; border-bottom: 1px solid #ccc;">Available</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr th:each="item : ${shortage.shortages()}">
+                <td style="padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="'Product ' + ${item.productId()}">Product 6</td>
+                <td style="text-align: right; padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="${item.requested()}">3</td>
+                <td style="text-align: right; padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="${item.available()}">1</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <p><strong>Your payment for this order has been refunded in full.</strong></p>
+
+    <p style="color: #666; font-size: 12px; margin-top: 24px;">
+        CertainlyInStock &middot; This is an automated message; please do not reply.
+    </p>
+</body>
+</html>

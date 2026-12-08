@@ -1,48 +1,19 @@
 package com.certainlyinstock.order_service.repository;
 
-import com.certainlyinstock.order_service.entity.Payment;
-import org.springframework.stereotype.Repository;
-
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
-@Repository
-public class OrderRepository {
-    private final ConcurrentHashMap<Long, Payment> db = new ConcurrentHashMap<>();
-    private final AtomicLong idGenerator = new AtomicLong(1);
+import org.springframework.data.jpa.repository.JpaRepository;
 
-    public List<Payment> findAll() {
-        return new ArrayList<>(db.values());
-    }
+import com.certainlyinstock.order_service.entity.Payment;
 
-    public Optional<Payment> findById(Long id) {
-        return Optional.ofNullable(db.get(id));
-    }
+/**
+ * Payments, stored in order_db's {@code payments} table. (Previously an in-memory map, so
+ * payments were lost whenever order-service restarted; checkout needs the order and its
+ * payment saved in one database transaction.)
+ */
+public interface OrderRepository extends JpaRepository<Payment, Long> {
 
-    public List<Payment> findByUserId(Long userId) {
-        return db.values().stream()
-                .filter(p -> userId.equals(p.getUserId()))
-                .toList();
-    }
+    List<Payment> findByUserId(Long userId);
 
-    public List<Payment> findByOrderId(Long orderId) {
-        return db.values().stream()
-                .filter(p -> orderId.equals(p.getOrderId()))
-                .toList();
-    }
-
-    public Payment save(Payment payment) {
-        if (payment.getId() == null) {
-            payment.setId(idGenerator.getAndIncrement());
-        }
-        db.put(payment.getId(), payment);
-        return payment;
-    }
-
-    public void deleteById(Long id) {
-        db.remove(id);
-    }
+    List<Payment> findByOrderId(Long orderId);
 }

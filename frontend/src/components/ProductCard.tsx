@@ -33,10 +33,14 @@ export default function ProductCard({
 
                 <button
                     className="add-to-cart-button"
-                    disabled={disabled || adding}
+                    disabled={disabled || adding || !product.status}
                     onClick={() => void onAddToCart(product.pid)}
                 >
-                    {adding ? 'Adding...' : 'Add to Cart'}
+                    {!product.status
+                        ? 'Unavailable'
+                        : adding
+                            ? 'Adding...'
+                            : 'Add to Cart'}
                 </button>
             </div>
         </article>

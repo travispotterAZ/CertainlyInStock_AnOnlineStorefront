@@ -41,20 +41,23 @@ Gateway and integrates with Keycloak for authentication.
 
 ## 1. Start the Backend
 
-Follow the database initialization and deployment instructions in
-`../parent/README.md`.
-
-For a fresh installation, initialize the product database schema and execute
-the product seed script to populate the storefront catalog.
-
 From the `parent` directory, start the complete backend stack:
 
 ```sh
 docker compose up --build -d
 ```
 
+The backend automatically initializes the required databases,
+applies the database schema, and populates the demonstration product
+catalog if the catalog is empty. Existing products and inventory
+quantities are preserved.
+
+No manual database initialization or seeding is required.
+
 Allow the backend services to initialize and register with Eureka before
 using the frontend.
+
+See `../parent/README.md` for complete backend setup instructions.
 
 ## 2. Configure the Frontend
 
@@ -145,10 +148,11 @@ The generated production files are located in the `dist` directory.
 
 ## 8. Current Limitations
 
-- Checkout provides an order preview and estimated totals rather than
-  processing actual payments.
-- The product catalog requires database initialization and seeding for
-  a fresh installation.
+- The frontend currently supports checkout preview and estimated order
+  totals. Order placement and simulated payment processing are available
+  through the backend API but are not yet integrated into the storefront.
+- The demonstration product catalog is automatically populated only
+  when the existing catalog is empty.
 - Production hosting requires appropriate API routing and Keycloak
   configuration. The Vite development proxy is intended for local
   development.
@@ -157,10 +161,21 @@ The generated production files are located in the `dist` directory.
 
 Stop the frontend development server using Ctrl+C.
 
-To stop the backend services, navigate to the `parent` directory and run:
+To stop the backend services while preserving the existing containers,
+navigate to the `parent` directory and run:
 
 ```sh
-docker compose down
+docker compose stop
+```
+
+To restart the existing containers:
+
+```sh
+docker compose start
 ```
 
 Database records are retained in the persistent PostgreSQL volume.
+
+Removing the Keycloak container may reset registered accounts while
+their corresponding User Service profiles remain in PostgreSQL.
+Avoid removing containers or database volumes unless a reset is intended.

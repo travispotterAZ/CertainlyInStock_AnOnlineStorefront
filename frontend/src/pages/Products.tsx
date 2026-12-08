@@ -66,6 +66,16 @@ export default function Products() {
             return;
         }
 
+        const product = products.find(
+            (item) => item.pid === productId,
+        );
+
+        if (!product || !product.status) {
+            setCartMessage(null);
+            setCartError('This product is currently unavailable.');
+            return;
+        }
+
         setAddingProductId(productId);
         setCartMessage(null);
         setCartError(null);
@@ -76,12 +86,8 @@ export default function Products() {
                 quantity: 1,
             });
 
-            const product = products.find(
-                (item) => item.pid === productId,
-            );
-
             setCartMessage(
-                `${product?.category ?? 'Product'} added to your cart.`,
+                `${product.category} added to your cart.`,
             );
         } catch {
             setCartError(

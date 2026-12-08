@@ -25,4 +25,12 @@ public class CartClient {
 				.retrieve()
 				.body(CartView.class);
 	}
+
+	/** Empties the user's cart (after a successful checkout). */
+	public void clearCart(Long userId) {
+		cartRestClient.delete()
+				.uri("/users/{userId}/cart/items", userId)
+				.retrieve()
+				.toBodilessEntity();
+	}
 }

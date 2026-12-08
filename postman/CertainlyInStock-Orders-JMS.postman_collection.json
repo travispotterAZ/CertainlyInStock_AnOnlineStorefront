@@ -1,0 +1,1708 @@
+{
+  "info": {
+    "name": "CertainlyInStock - Orders & JMS",
+    "description": "Checkout, stock, payments and the JMS messaging between services (Phase 3, JMS & Notification workstream).\n\nStart the stack (`docker compose up --build -d` in parent/) and wait until every container is healthy. Then run the whole collection in order (Collection Runner, or `npx newman run postman/CertainlyInStock-Orders-JMS.postman_collection.json`). It needs no other collection: tokens are fetched by the collection's pre-request script, and folder 0 creates its own demo product, which folder 6 deletes again. Each run adds a few orders to order_db.\n\nPostman can't watch the broker, so the asynchronous effects are checked afterwards: stock (product-service), the notification record (notification-service), and Mailpit's REST API. Folder 4 pauses and resumes product-service's queue through Artemis's Jolokia API to replay the two-customers-one-unit race. The checkout requests log the Zipkin trace URL to the Postman console (X-Correlation-ID header).\n\nRequests go through the API gateway (`gatewayUrl`). Users and passwords are DEV ONLY (see keycloak/realm-export.json and docker-compose.yml).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Keeps valid tokens in {{adminToken}} and {{customerToken}}. Keycloak access tokens last",
+          "// 5 minutes, so each is fetched again shortly before it expires. DEV ONLY passwords.",
+          "function refresh(role) {",
+          "  const expiresAt = Number(pm.collectionVariables.get(role + 'TokenExpiresAt') || 0);",
+          "  if (pm.collectionVariables.get(role + 'Token') && Date.now() < expiresAt - 30000) {",
+          "    return;",
+          "  }",
+          "  pm.sendRequest({",
+          "    url: pm.variables.replaceIn('{{keycloakUrl}}/realms/{{realm}}/protocol/openid-connect/token'),",
+          "    method: 'POST',",
+          "    header: { 'Content-Type': 'application/x-www-form-urlencoded' },",
+          "    body: {",
+          "      mode: 'urlencoded',",
+          "      urlencoded: [",
+          "        { key: 'grant_type', value: 'password' },",
+          "        { key: 'client_id', value: pm.variables.replaceIn('{{apiClientId}}') },",
+          "        { key: 'username', value: pm.variables.replaceIn('{{' + role + 'Username}}') },",
+          "        { key: 'password', value: pm.variables.replaceIn('{{' + role + 'Password}}') }",
+          "      ]",
+          "    }",
+          "  }, (err, res) => {",
+          "    if (err || res.code !== 200) {",
+          "      throw new Error('Could not get a ' + role + ' token from Keycloak: ' + (err || res.code + ' ' + res.text()));",
+          "    }",
+          "    const body = res.json();",
+          "    pm.collectionVariables.set(role + 'Token', body.access_token);",
+          "    pm.collectionVariables.set(role + 'TokenExpiresAt', String(Date.now() + body.expires_in * 1000));",
+          "  });",
+          "}",
+          "refresh('admin');",
+          "refresh('customer');"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Setup",
+      "description": "Creates a demo product with 5 in stock and empties the customer's cart, so the run doesn't depend on existing data. Tokens are fetched by the collection's pre-request script.",
+      "item": [
+        {
+          "name": "Create a demo product (admin) -> 201",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A product only this run uses. Every new product starts with stock 0.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"category\": \"postman-jms-demo\",\n  \"image\": \"nullURL\",\n  \"price\": \"12.50\",\n  \"status\": \"True\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const product = pm.response.json();",
+                  "pm.collectionVariables.set('productId', String(product.pid));",
+                  "pm.collectionVariables.set('unitPrice', String(product.price));",
+                  "pm.test('Has a product id', () => pm.expect(product.pid).to.be.a('number'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set its stock to 5 (admin) -> 200",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "PUT /products/{pid}/stock is admin-only.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 5,\n  \"backorder\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const stock = pm.response.json();",
+                  "pm.test('Stock is 5', () => pm.expect(stock.qty).to.eql(5));",
+                  "pm.test('Backorder is false', () => pm.expect(stock.backorder).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set stock as customer -> 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 999\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read stock without a token -> 200",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Stock is public catalog information."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Stock is 5', () => pm.expect(pm.response.json().qty).to.eql(5));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Empty the customer's cart",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Removes every item, so a cart left over from an earlier run can't change the results."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cart emptied (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Checkout",
+      "description": "A real checkout: the order and a COMPLETED payment are saved, the cart is cleared, and order-service publishes OrderPlaced to the orders.placed topic.",
+      "item": [
+        {
+          "name": "Add 2 of the demo product to the cart -> 201",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": {{productId}},\n  \"quantity\": 2\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check out -> 201 PLACED",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"paymentMethod\": \"CARD\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created (201)', () => pm.response.to.have.status(201));",
+                  "const order = pm.response.json();",
+                  "pm.collectionVariables.set('orderId', String(order.id));",
+                  "pm.test('Location header points at the order', () => pm.expect(pm.response.headers.get('Location')).to.include('/api/orders/' + order.id));",
+                  "pm.test('Status is PLACED', () => pm.expect(order.status).to.eql('PLACED'));",
+                  "const price = Number(pm.collectionVariables.get('unitPrice'));",
+                  "pm.test('Total is 2 x unit price', () => pm.expect(Number(order.total)).to.eql(2 * price));",
+                  "pm.test('Email copied from the token', () => pm.expect(order.customerEmail).to.eql(pm.collectionVariables.get('customerUsername')));",
+                  "// The gateway returns the trace id: paste it into Zipkin to see the whole flow.",
+                  "pm.collectionVariables.set('checkoutTraceId', pm.response.headers.get('X-Correlation-ID') || '');",
+                  "console.log('Zipkin trace: ' + pm.variables.replaceIn('{{zipkinUrl}}/zipkin/traces/') + pm.collectionVariables.get('checkoutTraceId'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Read the order -> 200",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{orderUrl}}/{{orderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const order = pm.response.json();",
+                  "pm.test('One line for the demo product, quantity 2', () => {",
+                  "  pm.expect(order.items).to.have.length(1);",
+                  "  pm.expect(order.items[0].productId).to.eql(Number(pm.collectionVariables.get('productId')));",
+                  "  pm.expect(order.items[0].quantity).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payment for the order -> COMPLETED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{paymentUrl}}/order/{{orderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('One COMPLETED payment', () => {",
+                  "  const payments = pm.response.json();",
+                  "  pm.expect(payments).to.have.length(1);",
+                  "  pm.expect(payments[0].status).to.eql('COMPLETED');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Cart is empty after checkout",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('No items left', () => pm.expect(pm.response.json().items).to.have.length(0));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Async results (JMS)",
+      "description": "One OrderPlaced message, two consumers: product-service lowers the stock (subscription 'inventory') and notification-service emails the customer (subscription 'notification-service'). Each request waits asyncWaitMs first.",
+      "item": [
+        {
+          "name": "Stock went down by 2 (product-service consumer)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The effect arrives through JMS, a moment after the request that caused it.",
+                  "setTimeout(() => {}, Number(pm.collectionVariables.get('asyncWaitMs')));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Stock is 5 - 2 = 3', () => pm.expect(pm.response.json().qty).to.eql(3));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirmation email recorded (notification-service consumer)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{notificationUrl}}/order/{{orderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The effect arrives through JMS, a moment after the request that caused it.",
+                  "setTimeout(() => {}, Number(pm.collectionVariables.get('asyncWaitMs')));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const emails = pm.response.json();",
+                  "pm.test('ORDER_CONFIRMATION was SENT once', () => {",
+                  "  pm.expect(emails).to.have.length(1);",
+                  "  pm.expect(emails[0].kind).to.eql('ORDER_CONFIRMATION');",
+                  "  pm.expect(emails[0].status).to.eql('SENT');",
+                  "  pm.expect(emails[0].recipient).to.eql(pm.collectionVariables.get('customerUsername'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Email is in Mailpit",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{mailpitUrl}}/api/v1/messages?limit=50",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Mailpit's REST API, so the delivery can be checked without opening http://localhost:8025."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const subject = 'Your CertainlyInStock order #' + pm.collectionVariables.get('orderId') + ' is confirmed';",
+                  "pm.test('Mailpit has: ' + subject, () => {",
+                  "  const found = pm.response.json().messages.find(m => m.Subject === subject);",
+                  "  pm.expect(found, subject).to.exist;",
+                  "  pm.expect(found.To[0].Address).to.eql(pm.collectionVariables.get('customerUsername'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Rejected checkouts",
+      "description": "Checkout refuses what it can't fulfil, before anything is saved or published. Backorder makes no difference: stock never goes below 0.",
+      "item": [
+        {
+          "name": "Check out an empty cart -> 400",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Turn backorder on (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Keeps the stock at 3 and sets backorder, to show it doesn't allow ordering more.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 3,\n  \"backorder\": true\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const stock = pm.response.json();",
+                  "pm.test('Stock is 3', () => pm.expect(stock.qty).to.eql(3));",
+                  "pm.test('Backorder is true', () => pm.expect(stock.backorder).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add 10 (more than the 3 in stock) -> 201",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": {{productId}},\n  \"quantity\": 10\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check out more than the stock -> 409, even on backorder",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 409', () => pm.response.to.have.status(409));",
+                  "pm.test('Problem names the product and the stock', () => {",
+                  "  const problems = pm.response.json().problems;",
+                  "  pm.expect(problems).to.include('Product ' + pm.collectionVariables.get('productId') + ': requested 10, only 3 in stock');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Empty the cart again",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Removes every item, so a cart left over from an earlier run can't change the results."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cart emptied (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Turn backorder off (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 3,\n  \"backorder\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const stock = pm.response.json();",
+                  "pm.test('Stock is 3', () => pm.expect(stock.qty).to.eql(3));",
+                  "pm.test('Backorder is false', () => pm.expect(stock.backorder).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check out without a token -> 401",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer lists all orders -> 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{orderUrl}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer lists all notifications -> 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{notificationUrl}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Shortage race (JMS reply flow)",
+      "description": "Two customers buy the last unit at the same moment: both checkouts pass the stock check, but only one can be fulfilled. To make the race repeatable, product-service's 'inventory' queue is paused in Artemis (through its Jolokia HTTP API) while the two orders are placed, then resumed. product-service publishes StockShortage to orders.stock-shortage; order-service marks the second order UNFULFILLED and refunds it, and notification-service emails the customer.",
+      "item": [
+        {
+          "name": "Set the stock to 1 (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 1,\n  \"backorder\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const stock = pm.response.json();",
+                  "pm.test('Stock is 1', () => pm.expect(stock.qty).to.eql(1));",
+                  "pm.test('Backorder is false', () => pm.expect(stock.backorder).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pause the inventory queue (Artemis)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{artemisConsoleUrl}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{artemisConsoleUrl}}/console/jolokia",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{artemisUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{artemisPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Messages for product-service now wait in Artemis; checkout still works. The queue's MBean name contains double quotes, which a {{variable}} in a raw JSON body would not escape, so the pre-request script builds the body with JSON.stringify.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"type\": \"exec\", \"operation\": \"pause()\", \"mbean\": \"(set by the pre-request script)\" }"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.body.update(JSON.stringify({",
+                  "  type: 'exec',",
+                  "  mbean: pm.collectionVariables.get('inventoryQueueMBean'),",
+                  "  operation: 'pause()'",
+                  "}, null, 2));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Artemis ran pause()', () => pm.expect(pm.response.json().status).to.eql(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add 1 to the cart (first order)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": {{productId}},\n  \"quantity\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check out the first order -> 201",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('firstRaceOrderId', String(pm.response.json().id));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add 1 to the cart (second order)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": {{productId}},\n  \"quantity\": 1\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check out the second order -> 201 too",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{orderUrl}}/checkout/{{userId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Also accepted: the stock still shows 1', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('raceOrderId', String(pm.response.json().id));",
+                  "pm.collectionVariables.set('raceTraceId', pm.response.headers.get('X-Correlation-ID') || '');",
+                  "console.log('Zipkin trace of the losing order: ' + pm.variables.replaceIn('{{zipkinUrl}}/zipkin/traces/') + pm.collectionVariables.get('raceTraceId'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Resume the inventory queue (Artemis)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{artemisConsoleUrl}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{artemisConsoleUrl}}/console/jolokia",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{artemisUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{artemisPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "product-service now handles both orders, in order. The queue's MBean name contains double quotes, which a {{variable}} in a raw JSON body would not escape, so the pre-request script builds the body with JSON.stringify.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"type\": \"exec\", \"operation\": \"resume()\", \"mbean\": \"(set by the pre-request script)\" }"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.body.update(JSON.stringify({",
+                  "  type: 'exec',",
+                  "  mbean: pm.collectionVariables.get('inventoryQueueMBean'),",
+                  "  operation: 'resume()'",
+                  "}, null, 2));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Artemis ran resume()', () => pm.expect(pm.response.json().status).to.eql(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "First order is fulfilled -> PLACED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{orderUrl}}/{{firstRaceOrderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// The effect arrives through JMS, a moment after the request that caused it.",
+                  "setTimeout(() => {}, Number(pm.collectionVariables.get('asyncWaitMs')));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Still PLACED', () => pm.expect(pm.response.json().status).to.eql('PLACED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Second order -> UNFULFILLED with a reason",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{orderUrl}}/{{raceOrderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const order = pm.response.json();",
+                  "pm.test('Status is UNFULFILLED', () => pm.expect(order.status).to.eql('UNFULFILLED'));",
+                  "pm.test('Reason names the product', () => pm.expect(order.statusReason).to.eql(",
+                  "  'Not enough stock: product ' + pm.collectionVariables.get('productId') + ' (ordered 1, available 0)'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Second order's payment -> REFUNDED",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{paymentUrl}}/order/{{raceOrderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Payment is REFUNDED', () => pm.expect(pm.response.json()[0].status).to.eql('REFUNDED'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Customer was told -> ORDER_UNFULFILLED SENT",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{notificationUrl}}/order/{{raceOrderId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const emails = pm.response.json();",
+                  "const unfulfilled = emails.find(e => e.kind === 'ORDER_UNFULFILLED');",
+                  "pm.test('ORDER_UNFULFILLED was SENT', () => {",
+                  "  pm.expect(unfulfilled).to.exist;",
+                  "  pm.expect(unfulfilled.status).to.eql('SENT');",
+                  "});",
+                  "// The confirmation is SENT if it was handled first, or SKIPPED if the shortage got there first.",
+                  "const confirmation = emails.find(e => e.kind === 'ORDER_CONFIRMATION');",
+                  "if (confirmation) {",
+                  "  pm.test('Confirmation is SENT or SKIPPED', () => pm.expect(['SENT', 'SKIPPED']).to.include(confirmation.status));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stock is 0, never negative",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Stock is 0', () => pm.expect(pm.response.json().qty).to.eql(0));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Admin views",
+      "description": "Admin-only lists across all customers.",
+      "item": [
+        {
+          "name": "All orders (admin) -> includes this run's orders",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{orderUrl}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const ids = pm.response.json().map(o => o.id);",
+                  "pm.test('Contains the checkout and the race orders', () => {",
+                  "  ['orderId', 'firstRaceOrderId', 'raceOrderId'].forEach(v => pm.expect(ids).to.include(Number(pm.collectionVariables.get(v))));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "All notifications (admin) -> includes this run's emails",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{notificationUrl}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const orders = pm.response.json().map(n => n.orderId);",
+                  "pm.test('Contains emails for the checkout and the losing race order', () => {",
+                  "  pm.expect(orders).to.include(Number(pm.collectionVariables.get('orderId')));",
+                  "  pm.expect(orders).to.include(Number(pm.collectionVariables.get('raceOrderId')));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Cleanup",
+      "description": "Makes sure the inventory queue is running and removes the demo product. Safe to run on its own after an interrupted run (re-run folder 0 first if productId is empty).",
+      "item": [
+        {
+          "name": "Resume the inventory queue (in case a run stopped early)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "{{artemisConsoleUrl}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{artemisConsoleUrl}}/console/jolokia",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{artemisUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{artemisPassword}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Resuming a queue that is already running does nothing. The queue's MBean name contains double quotes, which a {{variable}} in a raw JSON body would not escape, so the pre-request script builds the body with JSON.stringify.",
+            "body": {
+              "mode": "raw",
+              "raw": "{ \"type\": \"exec\", \"operation\": \"resume()\", \"mbean\": \"(set by the pre-request script)\" }"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.request.body.update(JSON.stringify({",
+                  "  type: 'exec',",
+                  "  mbean: pm.collectionVariables.get('inventoryQueueMBean'),",
+                  "  operation: 'resume()'",
+                  "}, null, 2));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Artemis ran resume()', () => pm.expect(pm.response.json().status).to.eql(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Empty the customer's cart",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{gatewayUrl}}/users/{{userId}}/cart/items",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Removes every item, so a cart left over from an earlier run can't change the results."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cart emptied (2xx)', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set the demo product's stock to 0 (admin)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{productUrl}}/{{productId}}/stock",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "A product with stock can't be deleted.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"qty\": 0,\n  \"backorder\": false\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const stock = pm.response.json();",
+                  "pm.test('Stock is 0', () => pm.expect(stock.qty).to.eql(0));",
+                  "pm.test('Backorder is false', () => pm.expect(stock.backorder).to.eql(false));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete the demo product (admin) -> 204",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{productUrl}}/{{productId}}",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{adminToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "keycloakUrl",
+      "value": "http://localhost:8180"
+    },
+    {
+      "key": "realm",
+      "value": "certainlyinstock"
+    },
+    {
+      "key": "apiClientId",
+      "value": "certainlyinstock-api"
+    },
+    {
+      "key": "gatewayUrl",
+      "value": "http://localhost:8086"
+    },
+    {
+      "key": "productUrl",
+      "value": "{{gatewayUrl}}/certainlyinstock/product-service/products"
+    },
+    {
+      "key": "orderUrl",
+      "value": "{{gatewayUrl}}/api/orders"
+    },
+    {
+      "key": "paymentUrl",
+      "value": "{{gatewayUrl}}/api/payments"
+    },
+    {
+      "key": "notificationUrl",
+      "value": "{{gatewayUrl}}/api/notifications"
+    },
+    {
+      "key": "mailpitUrl",
+      "value": "http://localhost:8025"
+    },
+    {
+      "key": "zipkinUrl",
+      "value": "http://localhost:9411"
+    },
+    {
+      "key": "artemisConsoleUrl",
+      "value": "http://localhost:8161"
+    },
+    {
+      "key": "artemisUser",
+      "value": "artemis"
+    },
+    {
+      "key": "artemisPassword",
+      "value": "artemis"
+    },
+    {
+      "key": "inventoryQueueMBean",
+      "value": "org.apache.activemq.artemis:address=\"orders.placed\",broker=\"0.0.0.0\",component=addresses,queue=\"inventory\",routing-type=\"multicast\",subcomponent=queues"
+    },
+    {
+      "key": "asyncWaitMs",
+      "value": "3000"
+    },
+    {
+      "key": "adminUsername",
+      "value": "admin@certainlyinstock.local"
+    },
+    {
+      "key": "adminPassword",
+      "value": "admin1234"
+    },
+    {
+      "key": "customerUsername",
+      "value": "customer@certainlyinstock.local"
+    },
+    {
+      "key": "customerPassword",
+      "value": "customer1234"
+    },
+    {
+      "key": "userId",
+      "value": "1"
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "adminTokenExpiresAt",
+      "value": ""
+    },
+    {
+      "key": "customerToken",
+      "value": ""
+    },
+    {
+      "key": "customerTokenExpiresAt",
+      "value": ""
+    },
+    {
+      "key": "productId",
+      "value": ""
+    },
+    {
+      "key": "unitPrice",
+      "value": ""
+    },
+    {
+      "key": "orderId",
+      "value": ""
+    },
+    {
+      "key": "checkoutTraceId",
+      "value": ""
+    },
+    {
+      "key": "firstRaceOrderId",
+      "value": ""
+    },
+    {
+      "key": "raceOrderId",
+      "value": ""
+    },
+    {
+      "key": "raceTraceId",
+      "value": ""
+    }
+  ]
+}

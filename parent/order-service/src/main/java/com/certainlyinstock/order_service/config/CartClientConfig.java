@@ -8,8 +8,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
 
 /**
- * HTTP client for calling cart-service. The builder is {@link LoadBalanced}, so
- * {@code http://cart-service} is resolved through Eureka, and it starts from Boot's
+ * HTTP clients for calling cart-service and product-service. The builder is {@link LoadBalanced}, so
+ * {@code http://cart-service} and {@code http://product-service} are resolved through Eureka, and it starts from Boot's
  * standard configuration (message converters, observation for tracing).
  *
  * The load-balanced builder is {@code defaultCandidate = false}: it is only injected where
@@ -29,7 +29,18 @@ public class CartClientConfig {
 	@Bean
 	RestClient cartRestClient(@LoadBalanced RestClient.Builder loadBalancedRestClientBuilder,
 			@Value("${cart-service.base-url:http://cart-service}") String baseUrl) {
-		return loadBalancedRestClientBuilder
+		// clone(): the builder is mutable and shared, so each client configures its own copy.
+		return loadBalancedRestClientBuilder.clone()
+				.baseUrl(baseUrl)
+				.requestInterceptor(new BearerTokenPropagationInterceptor())
+				.build();
+	}
+
+	/** HTTP client for product-service (prices and stock at checkout), built the same way. */
+	@Bean
+	RestClient productRestClient(@LoadBalanced RestClient.Builder loadBalancedRestClientBuilder,
+			@Value("${product-service.base-url:http://product-service}") String baseUrl) {
+		return loadBalancedRestClientBuilder.clone()
 				.baseUrl(baseUrl)
 				.requestInterceptor(new BearerTokenPropagationInterceptor())
 				.build();

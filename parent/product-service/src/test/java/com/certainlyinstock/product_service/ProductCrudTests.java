@@ -96,10 +96,11 @@ class ProductCrudTests {
     }
 
     @Test
-    void inventoryForeignKeyPreventsProductDeletion() throws Exception {
+    void productWithStockCannotBeDeleted() throws Exception {
         String location = createProduct();
         int pid = Integer.parseInt(location.substring(location.lastIndexOf('/') + 1));
-        jdbc.update("INSERT INTO inventory (pid, qty, backorder) VALUES (?, ?, ?)", pid, 5, false);
+        // Creating a product adds an empty inventory row; give it stock.
+        jdbc.update("UPDATE inventory SET qty = ? WHERE pid = ?", 5, pid);
 
         mvc.perform(delete(location).with(admin())).andExpect(status().isConflict());
         mvc.perform(get(location)).andExpect(status().isOk());
