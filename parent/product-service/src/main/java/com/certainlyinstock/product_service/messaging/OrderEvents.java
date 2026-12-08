@@ -15,7 +15,8 @@ public final class OrderEvents {
 
     /**
      * Topic this service publishes {@link StockShortageEvent} to when an order asked for more
-     * than the stock held. order-service marks the order UNFULFILLED.
+     * than the stock held. order-service marks the order UNFULFILLED; notification-service emails
+     * the customer.
      */
     public static final String SHORTAGE_TOPIC = "orders.stock-shortage";
 

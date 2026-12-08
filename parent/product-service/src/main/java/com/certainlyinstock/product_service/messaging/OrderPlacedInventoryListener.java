@@ -42,7 +42,7 @@ public class OrderPlacedInventoryListener {
         StockDecrementService.Result result = stockDecrementService.apply(event);
         if (result.hasShortages()) {
             StockShortageEvent shortage = new StockShortageEvent(UUID.randomUUID().toString(), event.orderId(),
-                    event.eventId(), result.shortages(), Instant.now());
+                    event.eventId(), event.customerEmail(), event.customerName(), result.shortages(), Instant.now());
             jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage);
             log.warn("Order {} cannot be fulfilled; published StockShortage {}", event.orderId(),
                     result.shortages());

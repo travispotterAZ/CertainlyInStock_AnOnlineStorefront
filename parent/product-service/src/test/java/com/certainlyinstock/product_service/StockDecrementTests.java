@@ -160,40 +160,53 @@ class StockDecrementTests {
     }
 
     @Test
-    void shortOrderStopsAtZeroAndReportsTheShortage() throws JMSException {
+    void shortOrderChangesNoStockAndReportsTheShortage() throws JMSException {
         product(4, 1, false);
         product(6, 5, false);
         OrderPlacedEvent event = order(4, item(4, 3), item(6, 2));
 
         publishAndAwait(event);
 
-        assertThat(qty(4)).isZero();
-        assertThat(qty(6)).isEqualTo(3);
+        // All or nothing: the order is refunded, so product 6 keeps its stock too.
+        assertThat(qty(4)).isEqualTo(1);
+        assertThat(qty(6)).isEqualTo(5);
         StockShortageEvent shortage = expectShortage();
         assertThat(shortage.orderId()).isEqualTo(4L);
         assertThat(shortage.orderEventId()).isEqualTo(event.eventId());
         assertThat(shortage.eventId()).isNotBlank();
+        assertThat(shortage.customerEmail()).isEqualTo("casey@example.com");
+        assertThat(shortage.customerName()).isEqualTo("Casey");
         assertThat(shortage.shortages()).containsExactly(new Shortage(4L, 3, 1));
     }
 
     @Test
-    void backorderedProductAlsoStopsAtZero() throws JMSException {
+    void backorderDoesNotAllowGoingBelowZero() throws JMSException {
         product(4, 1, true);
 
         publishAndAwait(order(5, item(4, 3)));
 
-        assertThat(qty(4)).isZero();
+        assertThat(qty(4)).isEqualTo(1);
         assertThat(expectShortage().shortages()).containsExactly(new Shortage(4L, 3, 1));
     }
 
     @Test
-    void productWithoutInventoryIsReportedAndTheRestApplied() throws JMSException {
+    void productWithoutInventoryIsReportedAndNothingIsTaken() throws JMSException {
         product(4, 10, false);
 
         publishAndAwait(order(6, item(99, 1), item(4, 2)));
 
-        assertThat(qty(4)).isEqualTo(8);
+        assertThat(qty(4)).isEqualTo(10);
         assertThat(expectShortage().shortages()).containsExactly(new Shortage(99L, 1, 0));
+    }
+
+    @Test
+    void sameProductOnTwoLinesIsCheckedAsOneQuantity() throws JMSException {
+        product(4, 3, false);
+
+        publishAndAwait(order(8, item(4, 2), item(4, 2)));
+
+        assertThat(qty(4)).isEqualTo(3);
+        assertThat(expectShortage().shortages()).containsExactly(new Shortage(4L, 4, 3));
     }
 
     @Test
@@ -210,6 +223,6 @@ class StockDecrementTests {
         StockShortageEvent again = expectShortage();
         assertThat(again.orderId()).isEqualTo(7L);
         assertThat(again.shortages()).containsExactly(new Shortage(4L, 3, 1));
-        assertThat(qty(4)).isZero();
+        assertThat(qty(4)).isEqualTo(1);
     }
 }
