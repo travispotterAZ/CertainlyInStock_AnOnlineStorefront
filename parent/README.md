@@ -646,3 +646,42 @@ notification-service, check out, then start it: the email arrives once it is bac
 Mail settings: `SPRING_MAIL_HOST` / `SPRING_MAIL_PORT` (Compose: `mailpit` / `1025`; locally
 `localhost` / `1025`). The sender is `no-reply@certainlyinstock.local`. Without the `database`
 profile the service uses in-memory H2. Its tests use an embedded broker and a mock mail sender.
+
+### Tracing across JMS (Zipkin)
+
+A checkout and everything its messages cause share **one trace** in Zipkin
+(`http://localhost:9411`). Spring Boot instruments `JmsTemplate` and the `@JmsListener`
+containers: the sender adds the trace context to the JMS message, and each listener continues
+it. Nothing extra is configured. The only addition is the outgoing email: Spring's mail sender
+isn't instrumented, so notification-service wraps each send in a `mail.send` observation. It
+shows as a `mail send` span tagged with `mail.template` and `mail.host`; the recipient is
+deliberately left out.
+
+The gateway returns the trace id in the `X-Correlation-ID` response header. Paste it into
+Zipkin's search, or fetch `http://localhost:9411/api/v2/trace/<id>`. A normal checkout
+(messaging spans only; the trace also has the gateway, cart and product HTTP calls and
+security spans, about 44 spans in total):
+
+```
+order-service: http post /api/orders/checkout/{userid}   [SERVER]
+  order-service: orders.placed publish                    [PRODUCER]
+    product-service: orders.placed process                [CONSUMER]
+    notification-service: orders.placed process           [CONSUMER]
+      notification-service: mail send                     mail.template=mail/order-confirmation
+```
+
+An order that loses the race for the last unit (see Inventory, "To see a shortage") adds the
+reply flow to the same trace:
+
+```
+    product-service: orders.placed process                [CONSUMER]
+      product-service: orders.stock-shortage publish      [PRODUCER]
+        notification-service: orders.stock-shortage process [CONSUMER]
+          notification-service: mail send                 mail.template=mail/order-unfulfilled
+        order-service: orders.stock-shortage process      [CONSUMER]
+```
+
+The same trace id appears in every service's log lines, e.g.
+`[notification-service,6b17631e…,…] Emailed order 15 ORDER_UNFULFILLED`. Database queries and
+SMTP time inside the listeners are not broken down further. A consumer span's length includes
+its database work.

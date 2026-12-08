@@ -2,7 +2,7 @@
 
 **Branch:** `jms_and_notification_service`
 **Owner:** Travis Potter (JMS workstream)
-**Status:** Phases 1–6 implemented — 2026-12-07 (see §12 for what differs from this plan)
+**Status:** Phases 1–7 implemented — 2026-12-07 (see §12 for what differs from this plan)
 
 ## 1. Goal and scope
 
@@ -354,7 +354,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
 - **Verified in Docker**: Artemis shows the subscriptions `inventory` and `notification-service` on `orders.placed`, and `order-service` on `orders.stock-shortage`, each with 1 consumer. Checkout of 2× product 4 (order 6) took stock **25 → 23**, and the email was still `SENT`. Product 6 set to stock 1 with backorder, then checkout of 3 (order 7): 201 PLACED, then **UNFULFILLED** "Not enough stock: product 6 (ordered 3, available 1)", with stock 0. One trace id runs through order-service → product-service → order-service. Product 6 was set back to 25 without backorder. Orders 1–5 were placed before Phase 6, so they never lowered stock.
 - **Next**: Phase 7, tracing across the broker. Both listener log lines already carry the same trace id as order-service's publish (`6b17432…` for order 6).
 
-**Phase 6 follow-up: done 2026-12-08** (not yet committed). Closes the known gaps above.
+**Phase 6 follow-up: done 2026-12-08** (committed). Closes the known gaps above.
 
 - **Checkout ignores backorder**: it returns 409 whenever an item asks for more than its stock (`CheckoutTests.backorderDoesNotAllowOrderingBeyondStock`). `backorder` is still stored and returned by the stock API but changes nothing. A shortage can now only come from the race: two checkouts both pass the stock check for the last units.
 - **All-or-nothing stock**: if any item of an order is short, product-service changes **no** stock. The order is refunded, so taking stock for its other items would lose those units. Rows are locked in product-id order (no deadlocks between orders), and repeated lines for one product are summed.
@@ -371,4 +371,19 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - After resume: order 10 PLACED, payment COMPLETED, confirmation SENT. Order 11 UNFULFILLED "Not enough stock: product 6 (ordered 1, available 0)", payment REFUNDED, ORDER_UNFULFILLED SENT, confirmation SKIPPED. Stock ended at 0.
   - An over-stock checkout with backorder on returned 409. Product 6 was set back to 25.
 - **Demo correction**: "stop product-service, then place two orders" doesn't work, because checkout calls product-service synchronously for stock. Pausing the `inventory` queue is the way to show the race.
+
+**Phase 7: done 2026-12-08** (not yet committed)
+
+- **No configuration needed for JMS**: Boot 4.1 already wraps `JmsTemplate` sends (`<destination> publish`, PRODUCER) and every `@JmsListener` container (`<destination> process`, CONSUMER) in observations. The trace context travels in JMS message properties. The custom listener factories keep this because they call `DefaultJmsListenerContainerFactoryConfigurer.configure`, which sets the observation registry. Sampling is 1.0 (`config-repo/application.properties`), so every request is traced.
+- **Added: SMTP span**. `JavaMailSender` isn't instrumented, so `HtmlEmailSender` wraps `send` in `Observation` `mail.send` ("mail send"). It's tagged with `mail.template` and `mail.host`; the recipient is left out on purpose. A failed send marks the span as an error. Covered by `MailObservationTests` (2, plain `ObservationRegistry`, no Spring context): name and tags, no recipient, error recorded and exception rethrown. notification-service: 15/15 tests.
+- **Verified in Zipkin** via the gateway's `X-Correlation-ID` header:
+  - Order 13 (trace `6b17631284ff5b0c8a5853e28478d651`), 44 spans across 5 services: gateway → order-service checkout → cart GET, product GET ×2 → `orders.placed publish` → product-service `process` and notification-service `process` → `mail send` (order-confirmation) → cart DELETE.
+  - Shortage race, order 15 (trace `6b17631ec6283dfcf14f7d69d273dbd5`), 48 spans: the above, plus product-service → `orders.stock-shortage publish` → notification-service `process` → `mail send` (order-unfulfilled), and order-service `process`. That's three hops across services and two topics in one trace.
+- **For the tracing workstream** (also in the README, "Tracing across JMS"):
+  - Use `X-Correlation-ID` to find a checkout's trace.
+  - JMS hops need no extra setup.
+  - Any new `DefaultJmsListenerContainerFactory` must be built through Boot's configurer, or its spans are lost.
+  - Gatling: every checkout produces about 44–48 spans with sampling at 1.0. Zipkin's in-memory storage may need a lower `TRACING_SAMPLING_PROBABILITY` under load.
+  - Database calls inside listeners aren't separate spans (no datasource instrumentation). That's optional if the team wants them.
+- **Next**: Phase 9 deliverables (Postman collection, README pass, video script). Phase 8's tests were written phase by phase.
 
