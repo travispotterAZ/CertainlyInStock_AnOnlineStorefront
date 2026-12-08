@@ -23,10 +23,12 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import com.certainlyinstock.order_service.entity.CustomerOrder;
 import com.certainlyinstock.order_service.entity.OrderItem;
+import com.certainlyinstock.order_service.entity.Payment;
 import com.certainlyinstock.order_service.messaging.OrderEvents;
 import com.certainlyinstock.order_service.messaging.StockShortageEvent;
 import com.certainlyinstock.order_service.messaging.StockShortageEvent.Shortage;
 import com.certainlyinstock.order_service.repository.CustomerOrderRepository;
+import com.certainlyinstock.order_service.repository.OrderRepository;
 
 /**
  * product-service's StockShortage message, published through the embedded Artemis broker, marks
@@ -47,18 +49,27 @@ class StockShortageTests {
 	private CustomerOrderRepository orders;
 
 	@Autowired
+	private OrderRepository payments;
+
+	@Autowired
 	private MockMvc mvc;
 
 	private CustomerOrder placedOrder() {
 		CustomerOrder order = new CustomerOrder(1L, "casey@example.com", "Casey");
 		order.addItem(new OrderItem(4L, "tops", 3, new BigDecimal("22.00")));
 		order.addItem(new OrderItem(6L, "shoes", 1, new BigDecimal("150.25")));
-		return orders.save(order);
+		CustomerOrder saved = orders.save(order);
+		payments.save(new Payment(saved.getId(), 1L, saved.getTotal(), "CARD", "COMPLETED"));
+		return saved;
+	}
+
+	private String paymentStatus(long orderId) {
+		return payments.findByOrderId(orderId).getFirst().getStatus();
 	}
 
 	private static StockShortageEvent shortage(long orderId, Shortage... shortages) {
 		return new StockShortageEvent(UUID.randomUUID().toString(), orderId, UUID.randomUUID().toString(),
-				List.of(shortages), Instant.now());
+				"casey@example.com", "Casey", List.of(shortages), Instant.now());
 	}
 
 	private String orderStatus(long orderId) {
@@ -92,6 +103,7 @@ class StockShortageTests {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("UNFULFILLED"))
 				.andExpect(jsonPath("$.statusReason").value("Not enough stock: product 4 (ordered 3, available 1)"));
+		assertThat(paymentStatus(id)).isEqualTo("REFUNDED");
 	}
 
 	@Test
@@ -130,5 +142,6 @@ class StockShortageTests {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("PLACED"))
 				.andExpect(jsonPath("$.statusReason").doesNotExist());
+		assertThat(paymentStatus(id)).isEqualTo("COMPLETED");
 	}
 }

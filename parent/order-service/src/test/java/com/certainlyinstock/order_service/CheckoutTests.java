@@ -309,12 +309,14 @@ class CheckoutTests {
 	}
 
 	@Test
-	void backorderAllowsOrderingBeyondStock() throws Exception {
+	void backorderDoesNotAllowOrderingBeyondStock() throws Exception {
 		product(9, "Tops", "4.00", true, 0, true);
 
-		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
+		mvc.perform(post(CHECKOUT).with(customer()))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.problems[0]").value("Product 9: requested 1, only 0 in stock"));
 
-		assertThat(orders.count()).isEqualTo(1);
+		assertNothingSaved();
 	}
 
 	@Test

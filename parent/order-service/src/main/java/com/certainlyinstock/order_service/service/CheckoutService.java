@@ -36,8 +36,10 @@ import com.certainlyinstock.order_service.repository.OrderRepository;
  *
  * <ol>
  * <li>Read the cart from cart-service (empty: 400).</li>
- * <li>Read each product's price and stock from product-service. Out of stock without
- * backorder, not for sale, or deleted: 409 listing every problem; nothing is saved.</li>
+ * <li>Read each product's price and stock from product-service. Not enough stock, not for
+ * sale, or deleted: 409 listing every problem; nothing is saved. The {@code backorder} flag is
+ * ignored: product-service never lets stock go below 0, so an order larger than the stock could
+ * never be fulfilled.</li>
  * <li>Save the order and its payment in one database transaction, and raise
  * {@link OrderPlacedEvent}. It is published to the JMS topic only after that transaction
  * commits (OrderEventPublisher).</li>
@@ -157,7 +159,8 @@ public class CheckoutService {
 			return;
 		}
 		int available = stock.qty() == null ? 0 : stock.qty();
-		if (!Boolean.TRUE.equals(stock.backorder()) && available < quantity) {
+		// Backorder does not allow more: such an order would only become UNFULFILLED later.
+		if (available < quantity) {
 			problems.add("Product " + productId + ": requested " + quantity + ", only " + available + " in stock");
 			return;
 		}
