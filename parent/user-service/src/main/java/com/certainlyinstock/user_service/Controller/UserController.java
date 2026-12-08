@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.certainlyinstock.user_service.Entity.User;
 import com.certainlyinstock.user_service.Service.UserService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 import lombok.RequiredArgsConstructor;
 
@@ -43,6 +45,15 @@ public class UserController {
     @GetMapping("/credential/{id}")
     public ResponseEntity<User> getUserById(@PathVariable Long id) {
         return ResponseEntity.ok(userService.getUserById(id));
+    }
+
+    @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
+    @GetMapping("/me")
+    public ResponseEntity<User> getCurrentUser(
+            @AuthenticationPrincipal Jwt jwt) {
+
+        return ResponseEntity.ok(
+                userService.getUserByKeycloakId(jwt.getSubject()));
     }
 
     @PreAuthorize("hasRole('ADMIN')")

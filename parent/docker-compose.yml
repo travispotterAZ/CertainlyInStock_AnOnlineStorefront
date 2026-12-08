@@ -13,6 +13,14 @@ x-service-environment: &service-environment
   # token issuer stays the public URL (see KC_HOSTNAME on the keycloak service).
   KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/certainlyinstock/protocol/openid-connect/certs
   KEYCLOAK_BASE_URL: http://keycloak:8080
+  ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
+
+# For services that send or receive JMS messages (Artemis).
+x-artemis-environment: &artemis-environment
+  SPRING_ARTEMIS_MODE: native
+  SPRING_ARTEMIS_BROKER_URL: tcp://artemis:61616
+  ARTEMIS_USER: artemis
+  ARTEMIS_PASSWORD: artemis
 
 x-discovery-dependencies: &discovery-dependencies
   configserver:
@@ -26,8 +34,9 @@ x-discovery-dependencies: &discovery-dependencies
 
 x-service-dependencies: &service-dependencies
   <<: *discovery-dependencies
-  database:
-    condition: service_healthy
+  # db-init only completes once the database is up and every schema script has run.
+  db-init:
+    condition: service_completed_successfully
 
 x-service-healthcheck: &service-healthcheck
   test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health"]
@@ -59,14 +68,31 @@ services:
       POSTGRES_DB: postgres
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/1-init.sql:ro
-      - ./database:/docker-entrypoint-initdb.d/database:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 12
       start_period: 10s
+
+  # One-shot setup, run on every `up`: creates any missing service databases and applies
+  # the product_db schema and demo data. All scripts are idempotent (see database/run-all.sql),
+  # so this works on a fresh volume and on an existing one without wiping data.
+  db-init:
+    image: postgres:17
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      PGHOST: database
+      PGUSER: postgres
+      PGPASSWORD: password
+      # Hide the "already exists, skipping" notices that idempotent re-runs produce.
+      PGOPTIONS: "-c client_min_messages=warning"
+    volumes:
+      - ./database:/sql:ro
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", "/sql/run-all.sql"]
+    restart: "no"
 
   configserver:
     build: ./configserver
@@ -150,6 +176,25 @@ services:
       - "8025:8025"   # web UI
       - "1025:1025"   # SMTP
 
+  # JMS broker. order-service publishes OrderPlaced to the orders.placed topic;
+  # notification-service and product-service each consume it on a durable subscription.
+  artemis:
+    image: apache/activemq-artemis:2.44.0-alpine
+    ports:
+      - "61616:61616"  # JMS (core protocol)
+      - "8161:8161"    # web console, log in as artemis/artemis
+    environment:
+      ARTEMIS_USER: artemis
+      ARTEMIS_PASSWORD: artemis
+    volumes:
+      - ./artemis/broker.properties:/var/lib/artemis-instance/etc-override/broker.properties:ro
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "61616"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 10s
+
   auth-service:
     build: ./auth-service
     ports:
@@ -179,10 +224,13 @@ services:
     ports:
       - "8083:8080"
     environment:
-      <<: *service-environment
+      <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: product-service
       SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/product_db
-    depends_on: *service-dependencies
+    depends_on:
+      <<: *service-dependencies
+      artemis:
+        condition: service_healthy
     healthcheck: *service-healthcheck
 
   cart-service:
@@ -202,10 +250,33 @@ services:
     ports:
       - "8085:8080"
     environment:
-      <<: *service-environment
+      <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: order-service
       SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/order_db
-    depends_on: *service-dependencies
+    depends_on:
+      <<: *service-dependencies
+      artemis:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
+
+  # Consumes OrderPlaced (durable subscription "notification-service" on orders.placed) and
+  # emails the customer an order confirmation through Mailpit (http://localhost:8025).
+  notification-service:
+    build: ./notification-service
+    ports:
+      - "8087:8080"
+    environment:
+      <<: [*service-environment, *artemis-environment]
+      SPRING_APPLICATION_NAME: notification-service
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/notification_db
+      SPRING_MAIL_HOST: mailpit
+      SPRING_MAIL_PORT: "1025"
+    depends_on:
+      <<: *service-dependencies
+      artemis:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
     healthcheck: *service-healthcheck
 
   api-gateway:
@@ -219,8 +290,16 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_CONFIG_IMPORT: configserver:http://configserver:8080
       CONFIG_SERVER_URL: http://configserver:8080
+      ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
     depends_on: *discovery-dependencies
     healthcheck: *service-healthcheck
+
+  zipkin:
+    image: openzipkin/zipkin:latest
+    ports:
+      - "127.0.0.1:9411:9411"
+    environment:
+      STORAGE_TYPE: mem
 
 volumes:
   postgres-data:

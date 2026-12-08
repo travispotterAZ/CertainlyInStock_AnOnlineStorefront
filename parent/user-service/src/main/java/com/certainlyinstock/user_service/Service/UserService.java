@@ -10,6 +10,8 @@ public interface UserService {
 
     User getUserById(Long id);
 
+    User getUserByKeycloakId(String keycloakId);
+
     List<User> getAllUsers();
 
     User updateUser(Long id, User user);

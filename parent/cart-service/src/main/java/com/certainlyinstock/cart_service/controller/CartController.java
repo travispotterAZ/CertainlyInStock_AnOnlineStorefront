@@ -16,6 +16,7 @@ import com.certainlyinstock.cart_service.dto.CartItemRequest;
 import com.certainlyinstock.cart_service.dto.CartItemResponse;
 import com.certainlyinstock.cart_service.dto.CartResponse;
 import com.certainlyinstock.cart_service.service.CartService;
+import com.certainlyinstock.cart_service.service.CartAuthorizationService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -26,10 +27,13 @@ import lombok.RequiredArgsConstructor;
 public class CartController {
 
     private final CartService cartService;
+    private final CartAuthorizationService cartAuthorizationService;
 
     @GetMapping
     public ResponseEntity<CartResponse> getCart(
             @PathVariable Long userId) {
+
+        cartAuthorizationService.verifyCartOwnership(userId);
 
         return ResponseEntity.ok(
                 cartService.getCartByUserId(userId));
@@ -39,6 +43,8 @@ public class CartController {
     public ResponseEntity<CartItemResponse> addItem(
             @PathVariable Long userId,
             @RequestBody CartItemRequest request) {
+
+        cartAuthorizationService.verifyCartOwnership(userId);
 
         CartItemResponse item = cartService.addItem(
                 userId,
@@ -56,6 +62,8 @@ public class CartController {
             @PathVariable Long productId,
             @RequestBody CartItemRequest request) {
 
+        cartAuthorizationService.verifyCartOwnership(userId);
+
         CartItemResponse item = cartService.updateItemQuantity(
                 userId,
                 productId,
@@ -69,6 +77,8 @@ public class CartController {
             @PathVariable Long userId,
             @PathVariable Long productId) {
 
+        cartAuthorizationService.verifyCartOwnership(userId);
+
         cartService.removeItem(userId, productId);
 
         return ResponseEntity.noContent().build();
@@ -77,6 +87,8 @@ public class CartController {
     @DeleteMapping("/items")
     public ResponseEntity<Void> clearCart(
             @PathVariable Long userId) {
+
+        cartAuthorizationService.verifyCartOwnership(userId);
 
         cartService.clearCart(userId);
 
