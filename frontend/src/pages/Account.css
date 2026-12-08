@@ -1,0 +1,140 @@
+.account-page {
+    max-width: 540px;
+    margin: 0 auto;
+    padding: 32px 0;
+}
+
+.account-panel {
+    padding: 36px;
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+}
+
+.account-panel h1 {
+    margin: 0 0 12px;
+    color: #1e293b;
+    font-size: 30px;
+}
+
+.account-description {
+    margin: 0 0 28px;
+    color: #64748b;
+    font-size: 15px;
+    line-height: 1.6;
+}
+
+.account-form {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.account-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: #1e293b;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.account-form input {
+    width: 100%;
+    padding: 12px 14px;
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    color: #1e293b;
+    font-family: inherit;
+    font-size: 15px;
+    box-sizing: border-box;
+}
+
+.account-form input:focus {
+    outline: 2px solid #bfdbfe;
+    border-color: #2563eb;
+}
+
+.account-name-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.account-submit-button {
+    width: 100%;
+    padding: 14px 18px;
+    background-color: #2563eb;
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.account-submit-button:hover:not(:disabled) {
+    background-color: #1d4ed8;
+}
+
+.account-submit-button:disabled {
+    background-color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.account-footer {
+    margin: 0;
+    text-align: center;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.account-text-button {
+    padding: 0;
+    background: none;
+    border: none;
+    color: #2563eb;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.account-text-button:hover {
+    text-decoration: underline;
+}
+
+.account-success,
+.account-error {
+    padding: 14px 16px;
+    border-radius: 8px;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.account-success {
+    margin-bottom: 20px;
+    background-color: #f0fdf4;
+    border: 1px solid #bbf7d0;
+    color: #166534;
+}
+
+.account-error {
+    background-color: #fef2f2;
+    border: 1px solid #fecaca;
+    color: #b91c1c;
+}
+
+@media (max-width: 550px) {
+    .account-panel {
+        padding: 24px;
+    }
+
+    .account-name-row {
+        grid-template-columns: 1fr;
+    }
+
+    .account-panel h1 {
+        font-size: 26px;
+    }
+}
