@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org" lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title th:text="'Order #' + ${order.orderId()}">Order confirmation</title>
+</head>
+<body style="font-family: Arial, Helvetica, sans-serif; color: #222; max-width: 600px;">
+    <h2 style="margin-bottom: 4px;">Thanks for your order!</h2>
+    <p style="margin-top: 0;">
+        Hi <span th:text="${order.customerName() != null ? order.customerName() : 'there'}">Casey</span>,
+        we've received order <strong th:text="'#' + ${order.orderId()}">#42</strong>
+        <span th:if="${placedAt != ''}" th:text="'on ' + ${placedAt}">on 2026-12-07 18:30 UTC</span>.
+    </p>
+
+    <table style="border-collapse: collapse; width: 100%;">
+        <thead>
+            <tr style="background: #f2f2f2;">
+                <th style="text-align: left; padding: 6px; border-bottom: 1px solid #ccc;">Product</th>
+                <th style="text-align: right; padding: 6px; border-bottom: 1px solid #ccc;">Qty</th>
+                <th style="text-align: right; padding: 6px; border-bottom: 1px solid #ccc;">Unit price</th>
+                <th style="text-align: right; padding: 6px; border-bottom: 1px solid #ccc;">Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr th:each="item : ${order.items()}">
+                <td style="padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="${item.category()} + ' (product ' + ${item.productId()} + ')'">Shoes (product 5)</td>
+                <td style="text-align: right; padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="${item.quantity()}">2</td>
+                <td style="text-align: right; padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="'$' + ${#numbers.formatDecimal(item.unitPrice(), 1, 'COMMA', 2, 'POINT')}">$10.50</td>
+                <td style="text-align: right; padding: 6px; border-bottom: 1px solid #eee;"
+                    th:text="'$' + ${#numbers.formatDecimal(item.lineTotal(), 1, 'COMMA', 2, 'POINT')}">$21.00</td>
+            </tr>
+        </tbody>
+        <tfoot>
+            <tr>
+                <td colspan="3" style="text-align: right; padding: 6px;"><strong>Order total</strong></td>
+                <td style="text-align: right; padding: 6px;"
+                    th:text="'$' + ${#numbers.formatDecimal(order.total(), 1, 'COMMA', 2, 'POINT')}"><strong>$25.00</strong></td>
+            </tr>
+        </tfoot>
+    </table>
+
+    <p style="color: #666; font-size: 12px; margin-top: 24px;">
+        CertainlyInStock &middot; This is an automated message; please do not reply.
+    </p>
+</body>
+</html>

@@ -64,7 +64,9 @@ Each service has its own 3-layer stack: **Controller (REST) → Service → Repo
 - **Database:** PostgreSQL (one schema/instance per service) or H2 for local dev
 - **Containerization:** Docker + Docker Compose
 - **API Testing:** Postman
-- **Messaging (Phase 3):** RabbitMQ
+- **Messaging (Phase 3):** ActiveMQ Artemis (JMS topics `orders.placed` and `orders.stock-shortage`)
+- **Email (dev):** Mailpit
+- **Tracing (Phase 3):** Zipkin
 
 ## Prerequisites
 
@@ -83,24 +85,36 @@ Docker Desktop must be running before starting the application.
 
    ```bash
    git clone https://github.com/travispotterAZ/CertainlyInStock_AnOnlineStorefront.git
+   ```
 
 2. Navigate to the repository root:
 
+   ```bash
    cd CertainlyInStock_AnOnlineStorefront
+   ```
 
 3. Make sure Docker Desktop is running.
 
 4. Build and start the application:
 
+   ```bash
    docker compose -f parent/docker-compose.yml up --build -d --wait
+   ```
 
 5. Verify that the containers are running:
 
+   ```bash
    docker compose -f parent/docker-compose.yml ps
+   ```
 
 6. When finished, stop the containers:
 
+   ```bash
    docker compose -f parent/docker-compose.yml down
+   ```
+
+Full instructions (authentication, every endpoint, the JMS order flow, emails, tracing and the
+Postman collections) are in [`parent/README.md`](parent/README.md).
 
 ## Service Ports
 
@@ -112,6 +126,13 @@ Docker Desktop must be running before starting the application.
 | Product Service | 8083 |
 | Cart Service | 8084 |
 | Payment/Order Service | 8085 |
+| API Gateway (single entry point) | 8086 |
+| Notification Service | 8087 |
+| Eureka (three peers) | 8761, 8762, 8763 |
+| Keycloak | 8180 |
+| Mailpit (inbox UI / SMTP) | 8025 / 1025 |
+| ActiveMQ Artemis (console / JMS) | 8161 / 61616 |
+| Zipkin | 9411 |
 | PostgreSQL | 5432 |
 
 ## Configuration Profiles

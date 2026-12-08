@@ -3,7 +3,9 @@ package com.certainlyinstock.product_service.service;
 import java.time.LocalDate;
 import java.util.List;
 
+import com.certainlyinstock.product_service.model.Inventory;
 import com.certainlyinstock.product_service.model.Product;
+import com.certainlyinstock.product_service.repository.InventoryRepository;
 import com.certainlyinstock.product_service.repository.ProductRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -15,9 +17,11 @@ import org.springframework.web.server.ResponseStatusException;
 public class ProductService {
 
     private final ProductRepository repository;
+    private final InventoryRepository inventoryRepository;
 
-    public ProductService(ProductRepository repository) {
+    public ProductService(ProductRepository repository, InventoryRepository inventoryRepository) {
         this.repository = repository;
+        this.inventoryRepository = inventoryRepository;
     }
 
     public List<Product> findAll() {
@@ -36,7 +40,10 @@ public class ProductService {
         LocalDate today = LocalDate.now();
         product.setDateAdded(today);
         product.setLastUpdated(today);
-        return repository.save(product);
+        Product saved = repository.save(product);
+        // Every product starts with an empty stock row; admins set stock via PUT /{pid}/stock.
+        inventoryRepository.save(new Inventory(saved.getPid(), 0, false));
+        return saved;
     }
 
     @Transactional
@@ -47,9 +54,21 @@ public class ProductService {
         return repository.save(product);
     }
 
+    /**
+     * Deletes a product and its stock row. A product that still has stock is refused (409),
+     * keeping the original rule that products referenced by inventory are protected.
+     */
     @Transactional
     public void delete(int pid) {
-        repository.delete(findById(pid));
+        Product product = findById(pid);
+        inventoryRepository.findById(pid).ifPresent(inventory -> {
+            if (inventory.getQty() != null && inventory.getQty() > 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Product still has stock; set its stock to 0 before deleting it.");
+            }
+            inventoryRepository.delete(inventory);
+        });
+        repository.delete(product);
         repository.flush();
     }
 
