@@ -394,4 +394,3 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - Gatling: every checkout produces about 44–48 spans with sampling at 1.0. Zipkin's in-memory storage may need a lower `TRACING_SAMPLING_PROBABILITY` under load.
   - Database calls inside listeners aren't separate spans (no datasource instrumentation). That's optional if the team wants them.
 - **Next**: Phase 9 deliverables (Postman collection, README pass, video script). Phase 8's tests were written phase by phase.
-

@@ -18,6 +18,7 @@ the system; the course overview is in `../README.md`.
 | Zipkin (traces) | `http://localhost:9411` | none |
 | Eureka dashboards | `http://localhost:8761`, `:8762`, `:8763` | none |
 | Gateway health | `http://localhost:8086/actuator/health` | none |
+| React storefront (run separately with Vite) | `http://localhost:5173` | Keycloak customer account |
 
 Test users: `admin@certainlyinstock.local` / `admin1234` and `customer@certainlyinstock.local` /
 `customer1234`. All of these are development values only.
@@ -144,10 +145,11 @@ application services start only after it succeeds. It:
 
 1. Creates any missing database: `auth_db`, `user_db`, `product_db`, `cart_db`,
    `order_db`, and `notification_db`.
-2. Applies the `product_db` schema (`database/product.sql`: `product` and `inventory`).
-3. Loads demo data (`database/product-seed.sql`): five demo products, only if the
-   catalog is empty, and a stock row of 25 for every product that has none yet. Stock
-   that already exists, for example a level an admin has set, is never overwritten.
+2. Applies the `product_db` schema (`database/product.sql`: `product`,
+   `inventory`, and `processed_order_event`).
+3. Loads demo data (`database/product-seed.sql`): eight storefront products,
+   only if the catalog is empty, and a stock row of 25 for every product
+   that has none yet. Existing products and inventory quantities are preserved.
 
 This works on a fresh volume and on an existing one, so you never need to wipe data
 (`docker compose down -v`) to pick up schema changes. The local database username is
@@ -173,6 +175,42 @@ redelivered after 2 seconds, up to 5 attempts, and then moved to the `DLQ` addre
 (`artemis/broker.properties`). Those settings are copied in when the container is first
 created, so after changing them recreate the broker with
 `docker compose up -d --force-recreate artemis`.
+
+## React storefront
+
+The project includes a React and TypeScript frontend located in
+`../frontend`.
+
+The storefront supports:
+
+- Customer registration
+- Keycloak login and logout
+- Password reset
+- Product browsing
+- Shopping cart management
+- Checkout preview
+
+All frontend business API requests are routed through the API Gateway.
+Authentication uses the `certainlyinstock-web` Keycloak client with
+Authorization Code Flow and PKCE.
+
+After starting the backend with Docker Compose, open another terminal:
+
+```sh
+cd ../frontend
+cp .env.example .env.local
+npm ci
+npm run dev
+```
+
+Open `http://localhost:5173` to access the storefront.
+
+The demonstration product catalog is initialized automatically by the
+backend when the catalog is empty. Product images are provided in
+`frontend/public/products`.
+
+See `../frontend/README.md` for complete frontend setup instructions
+and current limitations.
 
 ## Run locally without Docker
 
@@ -278,6 +316,14 @@ Keycloak imports the `certainlyinstock` realm from `keycloak/realm-export.json` 
 container starts. Its data lives inside the container, so removing the container resets
 the realm to that file. The admin console is at `http://localhost:8180` (`admin` / `admin`).
 
+Customer registration is handled through the Auth Service to ensure that
+each registered customer has both a Keycloak account and a corresponding
+User Service profile. Direct registration through Keycloak is disabled.
+
+The predefined Keycloak test accounts may not have corresponding User
+Service profiles. Customers must register through the Auth Service or
+the React storefront before accessing their own carts.
+
 Test users (development only):
 
 | User | Password | Roles |
@@ -334,21 +380,31 @@ work once. Keycloak's own "Forgot password?" link on its login page does the sam
 | Service | Rule |
 | --- | --- |
 | auth-service | `/register` and `/password-reset` are public; everything else needs a token |
-| user-service | `create`: ADMIN or SERVICE (auth-service's account); all other endpoints: ADMIN |
+| user-service | `create`: ADMIN or SERVICE; `/me`: CUSTOMER or ADMIN; all other endpoints: ADMIN |
 | product-service | `GET` (products and stock) is public; create, update, delete and setting stock: ADMIN |
-| cart-service | CUSTOMER or ADMIN |
+| cart-service | CUSTOMER for their own cart only; ADMIN for any cart |
 | payment / order service | CUSTOMER or ADMIN; list all orders, list all, update and delete payments: ADMIN. A customer only sees their own orders |
 | notification-service | An order's emails: CUSTOMER (their own orders only) or ADMIN; all notifications: ADMIN |
 
 `/actuator/health` is public on every service. A missing or invalid token returns 401; a
 valid token without the required role returns 403.
 
-**Owner checks.** A customer can read only their own orders (`/api/orders/{id}`,
-`/api/orders/user/{userId}`) and their own order emails (`/api/notifications/order/{orderId}`).
-"Own" means the order was placed with a token carrying the same `email` claim (compared ignoring
-case); an admin sees everything. Someone else's order answers 404, as if it didn't exist, and
-their order list comes back empty. Carts, payments and checkout itself are not checked yet: the
-`userId` in those paths is cart-service's own number, and nothing links it to a token.
+**Owner checks.** A customer can access only their own cart. Cart Service
+forwards the customer's bearer token to User Service and retrieves their
+profile through `/certainlyinstock/users/me`. The profile is identified
+using the JWT `sub` claim, which corresponds to the stored `keycloakId`.
+The numeric profile ID must match the `userId` in the cart request.
+Unauthorized cart access returns 403. Administrators can access any cart.
+
+A customer can also read only their own orders (`/api/orders/{id}`,
+`/api/orders/user/{userId}`) and their own order emails
+(`/api/notifications/order/{orderId}`). Order and notification ownership
+is determined using the email claim in the token. Administrators can
+access all orders and notifications.
+
+Checkout and checkout preview forward the caller's token to Cart Service,
+where cart ownership is enforced. Payment endpoints do not currently
+implement equivalent ownership checks.
 
 ### Token propagation between services
 
@@ -357,18 +413,32 @@ A token can travel between services in three ways:
 | Call | Token | Example |
 | --- | --- | --- |
 | Client → gateway → service | The user's token, forwarded unchanged | Every gateway route |
-| Service → service for a user | The user's token, copied by `BearerTokenPropagationInterceptor` | order-service → cart-service |
+| Service → service for a user | The user's token, copied by `BearerTokenPropagationInterceptor` | order-service → cart-service; order-service → product-service; cart-service → user-service |
 | Service → service, no user | auth-service's own service-account token | auth-service → user-service on registration |
 
-`GET /api/payments/checkout-preview/{userId}` (order-service) reads the user's cart from
-cart-service and returns `userId`, `itemCount` and `items`. cart-service requires a
-CUSTOMER or ADMIN token, so this only works because order-service forwards the caller's
-token; cart-service is found through Eureka. Try it through the gateway with a customer
-token (`http://localhost:8086/api/payments/checkout-preview/1`); order-service logs
-`Propagating bearer token of user 'customer@certainlyinstock.local' to GET .../users/1/cart`
-(`docker compose logs order-service`).
+`GET /api/payments/checkout-preview/{userId}` (order-service) reads the
+user's cart from cart-service and returns `userId`, `itemCount` and
+`items`. Order Service forwards the caller's bearer token to Cart Service,
+which then forwards it to User Service to verify cart ownership.
+
+To test this endpoint, register a customer through `/auth/register`,
+obtain their access token from Keycloak, and call
+`GET /certainlyinstock/users/me` to retrieve their numeric user ID.
+Use that ID in the checkout preview request.
+
+Order Service and Cart Service use Eureka for service discovery
+when making the HTTP calls described above.
 
 ### Postman
+
+**Cart authorization:** Requests involving a customer cart must use a
+registered customer with a corresponding User Service profile. Retrieve
+the customer's numeric ID through `/certainlyinstock/users/me` and use
+that ID in cart and checkout requests.
+
+Existing Postman collections that use predefined Keycloak customers or
+hardcoded cart user IDs may require updates to accommodate cart ownership
+authorization.
 
 `../postman/CertainlyInStock-Auth.postman_collection.json` covers tokens, registration,
 `/me`, password reset and the 401/403/200 rules for every service, with test assertions.
@@ -445,8 +515,14 @@ User endpoints live in user-service (host port 8082 in Compose), so the base URL
 | POST | `/create` | Create; returns 201 with the user |
 | GET | `/getAll` | List users |
 | GET | `/credential/{id}` | Read one user |
+| GET | `/me` | Retrieve the authenticated user's profile using the JWT subject |
 | PUT | `/updateCredentials/{id}` | Replace its writable fields |
 | DELETE | `/delete/{id}` | Delete; returns 204 |
+
+The `/me` endpoint is available to authenticated customers and administrators.
+It identifies the caller using the JWT `sub` claim rather than a supplied
+user ID. If no corresponding User Service profile exists, it returns 404.
+
 
 The controller accepts the User entity directly; no request DTO is used.
 Example POST or PUT body:

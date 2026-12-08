@@ -1,0 +1,114 @@
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.navbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 24px;
+  padding: 20px 5%;
+  background-color: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.brand {
+  font-size: 24px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.nav-links,
+.nav-account {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.nav-links a:hover {
+  color: #2563eb;
+}
+
+.nav-account button,
+.primary-button {
+  display: inline-block;
+  padding: 12px 22px;
+  border: none;
+  border-radius: 6px;
+  background-color: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.nav-account button:hover,
+.primary-button:hover {
+  background-color: #1d4ed8;
+}
+
+.main-content {
+  flex: 1;
+  width: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 40px 5%;
+}
+
+.hero {
+  padding: 100px 30px;
+  text-align: center;
+  background-color: #eff6ff;
+  border-radius: 12px;
+}
+
+.hero-label {
+  color: #2563eb;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 2px;
+}
+
+.hero h1 {
+  margin: 20px 0;
+  font-size: clamp(32px, 5vw, 48px);
+  color: #0f172a;
+}
+
+.hero p {
+  max-width: 600px;
+  margin: 0 auto 32px;
+  color: #64748b;
+  font-size: 18px;
+  line-height: 1.7;
+}
+
+.footer {
+  padding: 24px;
+  text-align: center;
+  color: #64748b;
+  background-color: #ffffff;
+  border-top: 1px solid #e2e8f0;
+}
+
+.error-banner {
+  padding: 14px;
+  background-color: #fee2e2;
+  color: #991b1b;
+  text-align: center;
+}
+
+.nav-account-link {
+    color: #2563eb;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.nav-account-link:hover {
+    text-decoration: underline;
+}
+
+.nav-account {
+    flex-wrap: wrap;
+}

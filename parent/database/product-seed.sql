@@ -1,22 +1,26 @@
 -- Development demo data for product_db. Run by db-init after product.sql on every
--- `docker compose up`; never loaded by the tests. Must stay idempotent.
+-- docker compose up; never loaded by the tests. Must stay idempotent.
+
 BEGIN;
 
--- Demo products, only on an empty catalog, so existing data is never touched.
--- pid is left to the identity column so its sequence stays correct.
+-- Populate the storefront when the product catalog is empty.
+-- Existing product records are preserved.
 INSERT INTO product (category, image, price, status, date_added, last_updated)
 SELECT v.category, v.image, v.price, v.status, CURRENT_DATE, CURRENT_DATE
 FROM (VALUES
-    ('Shoes',       'https://example.com/images/shoes.png',      59.99, TRUE),
-    ('Tops',        'https://example.com/images/tops.png',       24.99, TRUE),
-    ('Bottoms',     'https://example.com/images/bottoms.png',    39.99, TRUE),
-    ('Accessories', 'https://example.com/images/accessories.png', 14.99, TRUE),
-    ('Outerwear',   'https://example.com/images/outerwear.png',  89.99, TRUE)
+    ('Running Shoes', '/products/running-shoes.jpg', 89.99, TRUE),
+    ('Casual Sneakers', '/products/casual-sneakers.jpg', 64.99, TRUE),
+    ('Classic T-Shirt', '/products/classic-tshirt.jpg', 24.99, TRUE),
+    ('Polo Shirt', '/products/polo-shirt.jpg', 34.99, TRUE),
+    ('Slim Fit Jeans', '/products/slim-fit-jeans.jpg', 49.99, TRUE),
+    ('Joggers', '/products/joggers.jpg', 39.99, TRUE),
+    ('Pullover Hoodie', '/products/pullover-hoodie.jpg', 54.99, TRUE),
+    ('Denim Jacket', '/products/denim-jacket.jpg', 79.99, FALSE)
 ) AS v (category, image, price, status)
 WHERE NOT EXISTS (SELECT 1 FROM product);
 
--- Starting stock for every product that has no inventory row yet. Rows that already
--- exist (for example stock an admin has set) are left alone.
+-- Starting stock for products without an inventory row.
+-- Existing inventory quantities are preserved.
 INSERT INTO inventory (pid, qty, backorder)
 SELECT pid, 25, FALSE FROM product
 ON CONFLICT (pid) DO NOTHING;
