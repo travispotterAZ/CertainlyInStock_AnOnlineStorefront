@@ -11,7 +11,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.certainlyinstock.notification_service.dto.NotificationResponse;
 import com.certainlyinstock.notification_service.service.NotificationService;
 
-/** Read-only view of sent order confirmations (for support staff and the Postman demo). */
+/** Read-only view of sent order emails (for support staff and the Postman demo). */
 @RestController
 @RequestMapping("/api/notifications")
 public class NotificationController {
@@ -28,9 +28,10 @@ public class NotificationController {
 		return service.findAll();
 	}
 
+	/** The emails sent about one order, oldest first: the confirmation, then possibly "unfulfilled". */
 	@PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
 	@GetMapping("/order/{orderId}")
-	public NotificationResponse findByOrderId(@PathVariable Long orderId) {
+	public List<NotificationResponse> findByOrderId(@PathVariable Long orderId) {
 		return service.findByOrderId(orderId);
 	}
 }

@@ -29,6 +29,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import com.certainlyinstock.notification_service.entity.Notification;
 import com.certainlyinstock.notification_service.messaging.OrderEvents;
 import com.certainlyinstock.notification_service.messaging.OrderPlacedEvent;
+import com.certainlyinstock.notification_service.messaging.StockShortageEvent;
 import com.certainlyinstock.notification_service.repository.NotificationRepository;
 
 import jakarta.mail.Message;
@@ -77,9 +78,26 @@ class OrderConfirmationFlowTests {
 	}
 
 	private Notification awaitStatus(long orderId, Notification.Status status) {
-		return await(() -> notifications.findByOrderId(orderId)
+		return awaitStatus(orderId, Notification.Kind.ORDER_CONFIRMATION, status);
+	}
+
+	private Notification awaitStatus(long orderId, Notification.Kind kind, Notification.Status status) {
+		return await(() -> notifications.findByOrderIdAndKind(orderId, kind)
 				.filter(n -> n.getStatus() == status).orElse(null),
-				"order " + orderId + " to be " + status);
+				"order " + orderId + " " + kind + " to be " + status);
+	}
+
+	private static StockShortageEvent shortage(long orderId, String email) {
+		return new StockShortageEvent(UUID.randomUUID().toString(), orderId, UUID.randomUUID().toString(), email,
+				"Casey Customer", List.of(new StockShortageEvent.Shortage(6L, 3, 1)), Instant.now());
+	}
+
+	private static String recipient(MimeMessage message) {
+		try {
+			return message.getRecipients(Message.RecipientType.TO)[0].toString();
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	private static <T> T await(Supplier<T> probe, String what) {
@@ -152,7 +170,7 @@ class OrderConfirmationFlowTests {
 			}
 		}).toList();
 		assertThat(recipients).containsExactly("dup@example.com", "marker@example.com");
-		assertThat(notifications.findByOrderId(102L)).get()
+		assertThat(notifications.findByOrderIdAndKind(102L, Notification.Kind.ORDER_CONFIRMATION)).get()
 				.extracting(Notification::getAttempts).isEqualTo(1);
 	}
 
@@ -179,6 +197,65 @@ class OrderConfirmationFlowTests {
 		Notification n = awaitStatus(105, Notification.Status.SKIPPED);
 		assertThat(n.getAttempts()).isZero();
 		assertThat(n.getLastError()).isEqualTo("Order has no customer email address");
+		assertThat(sentMessages()).isEmpty();
+	}
+
+	@Test
+	void stockShortageSendsAnUnfulfilledEmailAfterTheConfirmation() throws Exception {
+		publish(order(106, "short@example.com"));
+		awaitStatus(106, Notification.Status.SENT);
+
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(106, "short@example.com"));
+		Notification n = awaitStatus(106, Notification.Kind.ORDER_UNFULFILLED, Notification.Status.SENT);
+		assertThat(n.getSubject()).isEqualTo("We couldn't fulfil your CertainlyInStock order #106");
+
+		// Both emails are kept for the order: the confirmation and the "unfulfilled" one.
+		assertThat(notifications.findByOrderIdOrderByCreatedAtAsc(106L)).extracting(Notification::getKind)
+				.containsExactly(Notification.Kind.ORDER_CONFIRMATION, Notification.Kind.ORDER_UNFULFILLED);
+		List<MimeMessage> sent = sentMessages();
+		assertThat(sent).hasSize(2);
+		MimeMessage mail = sent.get(1);
+		mail.saveChanges();
+		assertThat(recipient(mail)).isEqualTo("short@example.com");
+		assertThat(mail.getSubject()).isEqualTo("We couldn't fulfil your CertainlyInStock order #106");
+		assertThat(mail.getContentType()).startsWith("text/html");
+		String html = ((String) mail.getContent()).replaceAll("\\s+", " ");
+		assertThat(html).contains("Casey Customer", "#106", "Product 6", "refunded");
+	}
+
+	@Test
+	void duplicateStockShortageSendsOneEmail() {
+		StockShortageEvent event = shortage(107, "dup-short@example.com");
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, event);
+		awaitStatus(107, Notification.Kind.ORDER_UNFULFILLED, Notification.Status.SENT);
+
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, event);
+		// Same listener, one thread: once the marker is done, the duplicate was handled.
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(108, "marker-short@example.com"));
+		awaitStatus(108, Notification.Kind.ORDER_UNFULFILLED, Notification.Status.SENT);
+
+		assertThat(sentMessages().stream().map(OrderConfirmationFlowTests::recipient).toList())
+				.containsExactly("dup-short@example.com", "marker-short@example.com");
+	}
+
+	@Test
+	void confirmationIsSkippedWhenTheShortageWasHandledFirst() {
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(110, "late@example.com"));
+		awaitStatus(110, Notification.Kind.ORDER_UNFULFILLED, Notification.Status.SENT);
+
+		publish(order(110, "late@example.com"));
+
+		Notification confirmation = awaitStatus(110, Notification.Status.SKIPPED);
+		assertThat(confirmation.getLastError()).isEqualTo("Order could not be fulfilled; the customer was already told");
+		assertThat(sentMessages()).hasSize(1);
+	}
+
+	@Test
+	void stockShortageWithoutEmailIsSkipped() {
+		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(109, null));
+
+		Notification n = awaitStatus(109, Notification.Kind.ORDER_UNFULFILLED, Notification.Status.SKIPPED);
+		assertThat(n.getAttempts()).isZero();
 		assertThat(sentMessages()).isEmpty();
 	}
 }

@@ -4,7 +4,8 @@
 -- a script that fails on its second run stops the whole stack from starting.
 --
 -- Only product_db has hand-written SQL. The other services' tables are created by
--- Hibernate (ddl-auto=update), so they only need their database to exist.
+-- Hibernate (ddl-auto=update), so they only need their database to exist (plus one upgrade
+-- step for notification_db that Hibernate cannot do itself).
 
 -- 1. One database per service (CREATE DATABASE has no IF NOT EXISTS in PostgreSQL).
 SELECT 'CREATE DATABASE auth_db'         WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'auth_db')\gexec
@@ -18,3 +19,7 @@ SELECT 'CREATE DATABASE notification_db' WHERE NOT EXISTS (SELECT FROM pg_databa
 \connect product_db
 \ir product.sql
 \ir product-seed.sql
+
+-- 3. notification_db: upgrade a notifications table created before email kinds existed.
+\connect notification_db
+\ir notification-upgrade.sql

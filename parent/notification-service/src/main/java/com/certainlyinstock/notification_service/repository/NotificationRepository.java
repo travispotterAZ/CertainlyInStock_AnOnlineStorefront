@@ -9,7 +9,9 @@ import com.certainlyinstock.notification_service.entity.Notification;
 
 public interface NotificationRepository extends JpaRepository<Notification, Long> {
 
-	Optional<Notification> findByOrderId(Long orderId);
+	Optional<Notification> findByOrderIdAndKind(Long orderId, Notification.Kind kind);
+
+	List<Notification> findByOrderIdOrderByCreatedAtAsc(Long orderId);
 
 	List<Notification> findAllByOrderByCreatedAtDesc();
 }

@@ -10,14 +10,23 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 /**
- * One order confirmation. There is at most one row per order ({@code orderId} is unique), so a
- * redelivered message updates the same row instead of sending a second email.
+ * One email about an order. There is at most one row per order and {@link Kind} (unique
+ * constraint), so a redelivered message updates the same row instead of sending a second email.
  */
 @Entity
-@Table(name = "notifications")
+@Table(name = "notifications", uniqueConstraints = @UniqueConstraint(name = "uk_notifications_order_kind",
+		columnNames = { "order_id", "kind" }))
 public class Notification {
+
+	public enum Kind {
+		/** Sent for OrderPlaced: the order was received. */
+		ORDER_CONFIRMATION,
+		/** Sent for StockShortage: the order could not be fulfilled and was refunded. */
+		ORDER_UNFULFILLED
+	}
 
 	public enum Status {
 		/** The email was handed to the mail server. */
@@ -34,8 +43,12 @@ public class Notification {
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
 
-	@Column(nullable = false, unique = true)
+	@Column(nullable = false)
 	private Long orderId;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false, length = 32)
+	private Kind kind;
 
 	private String eventId;
 	private String recipient;
@@ -59,8 +72,9 @@ public class Notification {
 	protected Notification() {
 	}
 
-	public Notification(Long orderId, String eventId, String recipient, String subject) {
+	public Notification(Long orderId, Kind kind, String eventId, String recipient, String subject) {
 		this.orderId = orderId;
+		this.kind = kind;
 		this.eventId = eventId;
 		this.recipient = recipient;
 		this.subject = subject;
@@ -90,6 +104,7 @@ public class Notification {
 
 	public Long getId() { return id; }
 	public Long getOrderId() { return orderId; }
+	public Kind getKind() { return kind; }
 	public String getEventId() { return eventId; }
 	public String getRecipient() { return recipient; }
 	public String getSubject() { return subject; }

@@ -47,10 +47,16 @@ class NotificationControllerTests {
 	@BeforeEach
 	void setUp() {
 		notifications.deleteAll();
-		Notification sent = new Notification(201L, "evt-201", "casey@example.com", "Order #201");
+		Notification sent = new Notification(201L, Notification.Kind.ORDER_CONFIRMATION, "evt-201",
+				"casey@example.com", "Order #201");
 		sent.recordAttempt();
 		sent.markSent();
 		notifications.save(sent);
+		Notification unfulfilled = new Notification(201L, Notification.Kind.ORDER_UNFULFILLED, "evt-202",
+				"casey@example.com", "Order #201 could not be fulfilled");
+		unfulfilled.recordAttempt();
+		unfulfilled.markSent();
+		notifications.save(unfulfilled);
 	}
 
 	@Test
@@ -63,7 +69,7 @@ class NotificationControllerTests {
 	void adminListsAllNotifications() throws Exception {
 		mvc.perform(get("/api/notifications").with(admin()))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.length()").value(1))
+				.andExpect(jsonPath("$.length()").value(2))
 				.andExpect(jsonPath("$[0].orderId").value(201))
 				.andExpect(jsonPath("$[0].status").value("SENT"));
 	}
@@ -77,8 +83,11 @@ class NotificationControllerTests {
 	void customerReadsTheNotificationForAnOrder() throws Exception {
 		mvc.perform(get("/api/notifications/order/201").with(customer()))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.recipient").value("casey@example.com"))
-				.andExpect(jsonPath("$.attempts").value(1));
+				.andExpect(jsonPath("$.length()").value(2))
+				.andExpect(jsonPath("$[0].kind").value("ORDER_CONFIRMATION"))
+				.andExpect(jsonPath("$[0].recipient").value("casey@example.com"))
+				.andExpect(jsonPath("$[0].attempts").value(1))
+				.andExpect(jsonPath("$[1].kind").value("ORDER_UNFULFILLED"));
 	}
 
 	@Test
