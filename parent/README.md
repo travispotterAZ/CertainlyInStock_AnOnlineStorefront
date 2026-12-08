@@ -337,12 +337,18 @@ work once. Keycloak's own "Forgot password?" link on its login page does the sam
 | user-service | `create`: ADMIN or SERVICE (auth-service's account); all other endpoints: ADMIN |
 | product-service | `GET` (products and stock) is public; create, update, delete and setting stock: ADMIN |
 | cart-service | CUSTOMER or ADMIN |
-| payment / order service | CUSTOMER or ADMIN; list all orders, list all, update and delete payments: ADMIN |
-| notification-service | An order's emails: CUSTOMER or ADMIN; all notifications: ADMIN |
+| payment / order service | CUSTOMER or ADMIN; list all orders, list all, update and delete payments: ADMIN. A customer only sees their own orders |
+| notification-service | An order's emails: CUSTOMER (their own orders only) or ADMIN; all notifications: ADMIN |
 
 `/actuator/health` is public on every service. A missing or invalid token returns 401; a
-valid token without the required role returns 403. Owner checks (a customer may only
-see their own cart or payments) are not implemented yet.
+valid token without the required role returns 403.
+
+**Owner checks.** A customer can read only their own orders (`/api/orders/{id}`,
+`/api/orders/user/{userId}`) and their own order emails (`/api/notifications/order/{orderId}`).
+"Own" means the order was placed with a token carrying the same `email` claim (compared ignoring
+case); an admin sees everything. Someone else's order answers 404, as if it didn't exist, and
+their order list comes back empty. Carts, payments and checkout itself are not checked yet: the
+`userId` in those paths is cart-service's own number, and nothing links it to a token.
 
 ### Token propagation between services
 
@@ -585,8 +591,8 @@ Orders live in order-service (host port 8085 in Compose). Through the gateway th
 | Method | Path | Who | Result |
 | --- | --- | --- | --- |
 | POST | `/checkout/{userId}` | CUSTOMER, ADMIN | Places an order from the user's cart; 201 with the order and a Location header |
-| GET | `/{id}` | CUSTOMER, ADMIN | One order with its items |
-| GET | `/user/{userId}` | CUSTOMER, ADMIN | A user's orders, newest first |
+| GET | `/{id}` | CUSTOMER, ADMIN | One order with its items; a customer gets 404 for an order that isn't theirs |
+| GET | `/user/{userId}` | CUSTOMER, ADMIN | A user's orders, newest first; a customer only gets the ones they placed |
 | GET | `/` | ADMIN | All orders, newest first |
 
 The checkout body is optional: `{"paymentMethod":"CARD"}` (the default is `CARD`). Checkout:
@@ -697,14 +703,17 @@ How a message is handled:
   one row per order and kind). A message for an order whose email of that kind is already
   `SENT` is ignored, so a duplicate or redelivered message never sends a second email.
 - The two topics are consumed in parallel, so a shortage can be handled before a slow
-  confirmation. A confirmation for an order that was already reported as unfulfilled is saved
+  confirmation. A confirmation for an order whose "unfulfilled" email was already sent is saved
   as `SKIPPED` ("Order could not be fulfilled; the customer was already told"), so the customer
-  never gets "confirmed" after "cancelled".
-- If the mail server can't be reached, the row is saved as `FAILED` with the error and the
+  never gets "confirmed" after "cancelled". If that email is still `FAILED` and being retried,
+  the confirmation is sent anyway, so the customer is never left with neither email.
+- If the mail server can't be reached, or anything else goes wrong while building or sending
+  the email (a template error, for example), the row is saved as `FAILED` with the error and the
   message is rolled back. Artemis redelivers it every 2 s, up to 5 attempts in total, then moves
   it to the `DLQ` queue. A later attempt that succeeds turns the row into `SENT` and `attempts`
   shows how many tries it took.
-- An order without an email address is saved as `SKIPPED` and not retried.
+- An order without an email address, or with one that isn't valid (for example `bob@`), is
+  saved as `SKIPPED` and not retried, because retrying can't fix it.
 
 Log lines to look for: `Emailed order N ORDER_CONFIRMATION to ... (attempt 1)` (or
 `ORDER_UNFULFILLED`) and, on failure, `Attempt 1 to email order N ORDER_CONFIRMATION ... failed`.
@@ -714,7 +723,7 @@ Endpoints, through the gateway at `http://localhost:8086/api/notifications`:
 | Method | Path | Who | Result |
 | --- | --- | --- | --- |
 | GET | `/` | ADMIN | All notifications, newest first |
-| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The order's emails, oldest first; 404 if there are none yet |
+| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The order's emails, oldest first; 404 if there are none yet. A customer only sees emails sent to their own address |
 
 Example (`/order/3`):
 
@@ -793,7 +802,7 @@ its database work.
   (Artemis console, Operations) sends the messages back to their original queues.
 - **No email in Mailpit.** `GET /api/notifications/order/{orderId}` shows what happened:
   `FAILED` with `lastError` (usually Mailpit was down), or `SKIPPED` with the reason (no address,
-  or the order was already reported as unfulfilled). Restarting Mailpit empties its inbox.
+  an invalid address, or the order was already reported as unfulfilled). Restarting Mailpit empties its inbox.
 - **Messages sent before a service ever started are missing.** A topic keeps messages only for
   subscriptions that already exist, so on a brand-new broker each consumer must have started once.
   After that, its durable subscription keeps messages while it is down.

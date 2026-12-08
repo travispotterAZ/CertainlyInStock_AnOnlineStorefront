@@ -20,6 +20,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.jms.core.JmsTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import com.certainlyinstock.order_service.entity.CustomerOrder;
 import com.certainlyinstock.order_service.entity.OrderItem;
@@ -63,6 +64,12 @@ class StockShortageTests {
 		return saved;
 	}
 
+	/** The customer who placed {@link #placedOrder()}: orders are only shown to their owner. */
+	private static RequestPostProcessor owner() {
+		return jwt().jwt(token -> token.claim("email", "casey@example.com"))
+				.authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+	}
+
 	private String paymentStatus(long orderId) {
 		return payments.findByOrderId(orderId).getFirst().getStatus();
 	}
@@ -99,7 +106,7 @@ class StockShortageTests {
 		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(id, new Shortage(4L, 3, 1)));
 		await(() -> CustomerOrder.STATUS_UNFULFILLED.equals(orderStatus(id)), "order " + id + " to be UNFULFILLED");
 
-		mvc.perform(get("/api/orders/" + id).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+		mvc.perform(get("/api/orders/" + id).with(owner()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("UNFULFILLED"))
 				.andExpect(jsonPath("$.statusReason").value("Not enough stock: product 4 (ordered 3, available 1)"));
@@ -138,7 +145,7 @@ class StockShortageTests {
 	void newOrderHasNoStatusReason() throws Exception {
 		long id = placedOrder().getId();
 
-		mvc.perform(get("/api/orders/" + id).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+		mvc.perform(get("/api/orders/" + id).with(owner()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.status").value("PLACED"))
 				.andExpect(jsonPath("$.statusReason").doesNotExist());

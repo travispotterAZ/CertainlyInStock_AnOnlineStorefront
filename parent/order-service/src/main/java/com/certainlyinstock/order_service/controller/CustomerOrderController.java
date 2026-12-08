@@ -7,6 +7,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -25,8 +26,10 @@ import com.certainlyinstock.order_service.exception.CheckoutRejectedException;
 import com.certainlyinstock.order_service.service.CheckoutService;
 
 /**
- * Checkout and order history. Like cart-service, the user comes from the path; nothing yet
- * checks that it belongs to the caller's token (see the README's "Who can call what").
+ * Checkout and order history. An admin can read every order; a customer only the orders placed
+ * with their own token's email (each order stores it). The {@code userId} in the path is
+ * cart-service's id and nothing links it to a token yet, so checkout itself can't check it (see
+ * the README's "Who can call what").
  */
 @RestController
 @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
@@ -48,13 +51,24 @@ public class CustomerOrderController {
 	}
 
 	@GetMapping("/{id}")
-	public OrderResponse getOrder(@PathVariable Long id) {
-		return checkoutService.getOrder(id);
+	public OrderResponse getOrder(@PathVariable Long id, Authentication authentication) {
+		return checkoutService.getOrder(id, ownerFilter(authentication));
 	}
 
 	@GetMapping("/user/{userId}")
-	public List<OrderResponse> getOrdersForUser(@PathVariable Long userId) {
-		return checkoutService.getOrdersForUser(userId);
+	public List<OrderResponse> getOrdersForUser(@PathVariable Long userId, Authentication authentication) {
+		return checkoutService.getOrdersForUser(userId, ownerFilter(authentication));
+	}
+
+	/** null for an admin (sees everything), otherwise the token's email ("" if it has none). */
+	private static String ownerFilter(Authentication authentication) {
+		boolean admin = authentication.getAuthorities().stream()
+				.anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+		if (admin) {
+			return null;
+		}
+		String email = authentication.getPrincipal() instanceof Jwt jwt ? jwt.getClaimAsString("email") : null;
+		return email != null ? email : "";
 	}
 
 	@PreAuthorize("hasRole('ADMIN')")

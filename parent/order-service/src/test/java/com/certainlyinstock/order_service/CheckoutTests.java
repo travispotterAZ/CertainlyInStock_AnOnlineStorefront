@@ -348,17 +348,38 @@ class CheckoutTests {
 		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
 		Long id = orders.findAllByOrderByCreatedAtDesc().get(0).getId();
 
-		mvc.perform(get("/api/orders/" + id).with(role("CUSTOMER")))
+		mvc.perform(get("/api/orders/" + id).with(customer()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.id").value(id))
 				.andExpect(jsonPath("$.items.length()").value(2));
-		mvc.perform(get("/api/orders/user/1").with(role("CUSTOMER")))
+		mvc.perform(get("/api/orders/user/1").with(customer()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.length()").value(1));
-		mvc.perform(get("/api/orders/user/2").with(role("CUSTOMER")))
+		mvc.perform(get("/api/orders/user/2").with(customer()))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.length()").value(0));
-		mvc.perform(get("/api/orders/999999").with(role("CUSTOMER"))).andExpect(status().isNotFound());
+		mvc.perform(get("/api/orders/999999").with(customer())).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void customerCannotReadAnotherCustomersOrders() throws Exception {
+		mvc.perform(post(CHECKOUT).with(customer())).andExpect(status().isCreated());
+		Long id = orders.findAllByOrderByCreatedAtDesc().get(0).getId();
+		RequestPostProcessor someoneElse = jwt().jwt(token -> token.claim("email", "someone.else@example.com"))
+				.authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+
+		// Reported as not found, so the order's existence isn't revealed either.
+		mvc.perform(get("/api/orders/" + id).with(someoneElse)).andExpect(status().isNotFound());
+		mvc.perform(get("/api/orders/user/1").with(someoneElse))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(0));
+		// A token without an email claim owns nothing.
+		mvc.perform(get("/api/orders/" + id).with(role("CUSTOMER"))).andExpect(status().isNotFound());
+
+		// An admin sees every order.
+		mvc.perform(get("/api/orders/" + id).with(role("ADMIN"))).andExpect(status().isOk());
+		mvc.perform(get("/api/orders/user/1").with(role("ADMIN")))
+				.andExpect(jsonPath("$.length()").value(1));
 	}
 
 	@Test

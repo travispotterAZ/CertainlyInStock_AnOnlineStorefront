@@ -116,15 +116,28 @@ public class CheckoutService {
 	}
 
 	@Transactional(readOnly = true)
-	public OrderResponse getOrder(Long id) {
+	/**
+	 * @param callerEmail if not null (a customer, not an admin), the order must have been placed
+	 *        with this email; someone else's order is reported as not found, so its existence
+	 *        isn't revealed
+	 */
+	public OrderResponse getOrder(Long id, String callerEmail) {
 		return orderRepository.findById(id)
+				.filter(order -> isOwnedBy(order, callerEmail))
 				.map(OrderResponse::from)
 				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
 	}
 
 	@Transactional(readOnly = true)
-	public List<OrderResponse> getOrdersForUser(Long userId) {
-		return orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream().map(OrderResponse::from).toList();
+	/** @param callerEmail as for {@link #getOrder}: a customer only gets the orders they placed */
+	public List<OrderResponse> getOrdersForUser(Long userId, String callerEmail) {
+		return orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+				.filter(order -> isOwnedBy(order, callerEmail))
+				.map(OrderResponse::from).toList();
+	}
+
+	private static boolean isOwnedBy(CustomerOrder order, String callerEmail) {
+		return callerEmail == null || callerEmail.equalsIgnoreCase(order.getCustomerEmail());
 	}
 
 	@Transactional(readOnly = true)

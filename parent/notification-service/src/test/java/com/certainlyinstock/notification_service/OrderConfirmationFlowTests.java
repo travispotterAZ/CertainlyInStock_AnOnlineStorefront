@@ -251,6 +251,46 @@ class OrderConfirmationFlowTests {
 	}
 
 	@Test
+	void confirmationIsSentWhileTheUnfulfilledEmailIsStillFailing() {
+		// The "unfulfilled" email was tried and failed; it may end up in the DLQ, so the
+		// confirmation must not be skipped, or the customer could get neither email.
+		Notification failed = new Notification(111L, Notification.Kind.ORDER_UNFULFILLED, "evt-111",
+				"failing@example.com", "Order #111 could not be fulfilled");
+		failed.recordAttempt();
+		failed.markFailed("SMTP server unavailable");
+		notifications.save(failed);
+
+		publish(order(111, "failing@example.com"));
+
+		awaitStatus(111, Notification.Status.SENT);
+		assertThat(sentMessages()).hasSize(1);
+	}
+
+	@Test
+	void invalidAddressIsSkippedNotRetried() {
+		publish(order(112, "bob@"));
+
+		Notification n = awaitStatus(112, Notification.Status.SKIPPED);
+		assertThat(n.getAttempts()).isZero();
+		assertThat(n.getLastError()).isEqualTo("Customer email address is not valid");
+		assertThat(sentMessages()).isEmpty();
+	}
+
+	@Test
+	void unexpectedErrorIsRecordedAndRetried() {
+		// For example a template error: not a mail exception, but still a failed attempt.
+		when(mailSender.createMimeMessage())
+				.thenThrow(new IllegalStateException("template broke"))
+				.thenAnswer(inv -> new MimeMessage((Session) null));
+
+		publish(order(113, "unexpected@example.com"));
+
+		Notification n = awaitStatus(113, Notification.Status.SENT);
+		assertThat(n.getAttempts()).isEqualTo(2);
+		assertThat(sentMessages()).hasSize(1);
+	}
+
+	@Test
 	void stockShortageWithoutEmailIsSkipped() {
 		jmsTemplate.convertAndSend(OrderEvents.SHORTAGE_TOPIC, shortage(109, null));
 

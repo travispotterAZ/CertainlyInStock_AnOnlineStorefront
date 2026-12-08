@@ -40,8 +40,14 @@ class NotificationControllerTests {
 		return jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN"));
 	}
 
+	/** The customer the emails in setUp were sent to. */
 	private static RequestPostProcessor customer() {
-		return jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
+		return customer("casey@example.com");
+	}
+
+	private static RequestPostProcessor customer(String email) {
+		return jwt().jwt(token -> token.claim("email", email))
+				.authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"));
 	}
 
 	@BeforeEach
@@ -88,6 +94,29 @@ class NotificationControllerTests {
 				.andExpect(jsonPath("$[0].recipient").value("casey@example.com"))
 				.andExpect(jsonPath("$[0].attempts").value(1))
 				.andExpect(jsonPath("$[1].kind").value("ORDER_UNFULFILLED"));
+	}
+
+	@Test
+	void customerCannotReadAnotherCustomersEmails() throws Exception {
+		mvc.perform(get("/api/notifications/order/201").with(customer("someone.else@example.com")))
+				.andExpect(status().isNotFound());
+		// The email address is compared without regard to case.
+		mvc.perform(get("/api/notifications/order/201").with(customer("Casey@Example.com")))
+				.andExpect(status().isOk());
+	}
+
+	@Test
+	void customerWithoutAnEmailClaimSeesNoEmails() throws Exception {
+		mvc.perform(get("/api/notifications/order/201")
+				.with(jwt().authorities(new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+				.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void adminReadsAnyOrdersEmails() throws Exception {
+		mvc.perform(get("/api/notifications/order/201").with(admin()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(2));
 	}
 
 	@Test
