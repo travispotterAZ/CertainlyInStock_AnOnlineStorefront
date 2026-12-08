@@ -1,75 +1,166 @@
-# React + TypeScript + Vite
+# CertainlyInStock – Storefront Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## Overview
 
-Currently, two official plugins are available:
+The CertainlyInStock frontend provides a web-based storefront that allows
+customers to register, authenticate, browse products, manage their shopping
+cart, and preview their order before checkout.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The frontend communicates with the backend microservices through the API
+Gateway and integrates with Keycloak for authentication.
 
-## React Compiler
+## Technologies
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- React
+- TypeScript
+- Vite
+- React Router
+- Keycloak JS
+- CSS
 
-## Expanding the ESLint configuration
+## Features
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+- Customer registration
+- Secure login and logout through Keycloak
+- Password reset
+- Authenticated customer profile retrieval
+- Product catalog with images and prices
+- Add products to the shopping cart
+- Update product quantities
+- Remove individual cart items
+- Clear the shopping cart
+- Checkout preview with estimated order totals
+- Responsive storefront layout
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+## Prerequisites
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+- Node.js (developed and tested with version 24.14.0)
+- npm
+- Docker Desktop and Docker Compose
+- Running CertainlyInStock backend services
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## 1. Start the Backend
 
+Follow the database initialization and deployment instructions in
+`../parent/README.md`.
+
+For a fresh installation, initialize the product database schema and execute
+the product seed script to populate the storefront catalog.
+
+From the `parent` directory, start the complete backend stack:
+
+```sh
+docker compose up --build -d
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Allow the backend services to initialize and register with Eureka before
+using the frontend.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## 2. Configure the Frontend
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+Navigate to the `frontend` directory.
 
+Create a local environment configuration file:
+
+```sh
+cp .env.example .env.local
 ```
+
+For Windows, the file can also be copied manually.
+
+The default environment configuration is:
+
+```env
+VITE_API_BASE_URL=/backend
+VITE_KEYCLOAK_URL=http://localhost:8180
+VITE_KEYCLOAK_REALM=certainlyinstock
+VITE_KEYCLOAK_CLIENT_ID=certainlyinstock-web
+```
+
+The Vite development proxy forwards backend requests to the API Gateway
+at `http://localhost:8086`.
+
+## 3. Install Dependencies
+
+```sh
+npm ci
+```
+
+## 4. Start the Frontend
+
+```sh
+npm run dev
+```
+
+Open the storefront in a web browser:
+
+http://localhost:5173
+
+## 5. Using the Storefront
+
+1. Select Register to create a customer account.
+2. Log in using the registered credentials.
+3. Navigate to Products to browse the catalog.
+4. Add products to the shopping cart.
+5. Navigate to Cart to review or modify selected products.
+6. Select Proceed to Checkout to preview the order.
+7. Log out when finished.
+
+Customers can use the Forgot Password page to request a password reset.
+For local development, password reset emails can be accessed through Mailpit:
+
+http://localhost:8025
+
+## 6. Application Architecture
+
+The frontend communicates with backend application services through the
+API Gateway.
+
+- Auth Service: registration and password reset.
+- User Service: authenticated customer profile retrieval.
+- Product Service: product catalog retrieval.
+- Cart Service: shopping cart management.
+- Order Service: checkout preview.
+- Keycloak: authentication and access token management.
+
+Authenticated API requests include a bearer token. Cart ownership is
+verified by the backend to prevent unauthorized access to another
+customer's shopping cart.
+
+## 7. Build and Validation
+
+Create a production build:
+
+```sh
+npm run build
+```
+
+Run ESLint:
+
+```sh
+npm run lint
+```
+
+The generated production files are located in the `dist` directory.
+
+## 8. Current Limitations
+
+- Checkout provides an order preview and estimated totals rather than
+  processing actual payments.
+- The product catalog requires database initialization and seeding for
+  a fresh installation.
+- Production hosting requires appropriate API routing and Keycloak
+  configuration. The Vite development proxy is intended for local
+  development.
+
+## 9. Stop the Application
+
+Stop the frontend development server using Ctrl+C.
+
+To stop the backend services, navigate to the `parent` directory and run:
+
+```sh
+docker compose down
+```
+
+Database records are retained in the persistent PostgreSQL volume.
