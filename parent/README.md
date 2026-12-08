@@ -409,8 +409,9 @@ unquoted table and column names to lowercase (for example, `product.date_added`)
 ### Inventory (stock)
 
 Inventory has one row per product: `pid` is both its primary key and a foreign key
-to `product.pid`, `qty` is `INTEGER`, and `backorder` is `BOOLEAN` (when true, the product
-may be ordered beyond its stock). Creating a product also creates its row with `qty` 0.
+to `product.pid`, `qty` is `INTEGER`, and `backorder` is `BOOLEAN`. `backorder` is stored and
+returned but no longer changes anything: checkout never accepts more than the stock, and stock
+never goes below 0. Creating a product also creates its row with `qty` 0.
 
 | Method | Path | Who | Result |
 | --- | --- | --- | --- |
@@ -434,22 +435,25 @@ not in the checkout response itself.
 - **Once per order**: each applied message's `eventId` is stored in `processed_order_event`
   in the same transaction. A redelivered message is recognised and skipped, so stock is never
   lowered twice.
-- **Not enough stock**: `qty` never goes below 0. An item that asks for more than the stock
-  takes what is left, and the order **cannot be fulfilled**. That happens on backorder
-  (checkout accepts more than the stock) or when two checkouts race for the last units. The
-  same goes for a product deleted since the order. product-service then publishes a
-  `StockShortage` message to the topic `orders.stock-shortage`:
+- **All or nothing**: the order's stock is lowered only if every item is covered. If any item
+  asks for more than the stock, or its product was deleted since the order, **no stock
+  changes** and the order **cannot be fulfilled**. Checkout already rejects orders larger than
+  the stock, so this only happens when two checkouts race for the last units. Stock never goes
+  below 0. product-service then publishes a `StockShortage` message to the topic
+  `orders.stock-shortage`:
 
   ```json
   {
-    "eventId": "f5a2…", "orderId": 7, "orderEventId": "<the OrderPlaced eventId>",
-    "shortages": [ { "productId": 6, "requested": 3, "available": 1 } ],
-    "detectedAt": "2026-12-07T23:50:09.410Z"
+    "eventId": "d1b9…", "orderId": 9, "orderEventId": "<the OrderPlaced eventId>",
+    "customerEmail": "customer@certainlyinstock.local", "customerName": "Test Customer",
+    "shortages": [ { "productId": 6, "requested": 1, "available": 0 } ],
+    "detectedAt": "2026-12-08T01:37:36.800Z"
   }
   ```
 
-  order-service consumes it (durable subscription `order-service`) and marks the order
-  `UNFULFILLED`; see Orders and checkout. The order's other items are still taken from stock.
+  Two services consume it, each on its own durable subscription: order-service (`order-service`)
+  marks the order `UNFULFILLED` and refunds its payment (see Orders and checkout), and
+  notification-service (`notification-service.shortage`) emails the customer.
 - The shortages are also stored in `processed_order_event`, so if the message is redelivered,
   `StockShortage` is sent again (stock is not lowered again).
 - If product-service is down, Artemis keeps the messages on the `inventory` queue and they are
@@ -458,9 +462,18 @@ not in the checkout response itself.
 Log lines: `Received OrderPlaced for order N`, `Order N: product P stock 25 -> 23`, and for a
 shortage `Order N cannot be fulfilled; published StockShortage ...`.
 
-To see a shortage: as admin, `PUT /products/6/stock` with `{"qty":1,"backorder":true}`, add
-3 of product 6 to the cart and check out. Checkout returns 201 `PLACED`, and a moment later
-`GET /api/orders/{id}` shows `UNFULFILLED` with the reason. Set the stock back afterwards.
+**To see a shortage**, force the race by pausing product-service's queue, so checkouts pass
+the stock check before any stock is taken:
+
+1. As admin, `PUT /products/6/stock` with `{"qty":1}`.
+2. Pause the `inventory` queue: Artemis console (`http://localhost:8161`, artemis/artemis) →
+   Queues → `inventory` → Operations → `pause()`.
+3. Check out 1 of product 6 twice (add it to the cart before each checkout). Both return 201
+   `PLACED`, and the stock still shows 1.
+4. Resume the queue (`resume()`). The first order takes the unit. The second becomes
+   `UNFULFILLED` with its payment `REFUNDED`, and Mailpit shows "We couldn't fulfil your
+   CertainlyInStock order #N". Stock is 0.
+5. Set the stock back afterwards.
 
 Run product tests with `./mvnw -f product-service/pom.xml test` from this directory.
 The CRUD integration tests use H2 in PostgreSQL mode and the same external SQL file;
@@ -483,9 +496,10 @@ Orders live in order-service (host port 8085 in Compose). Through the gateway th
 The checkout body is optional: `{"paymentMethod":"CARD"}` (the default is `CARD`). Checkout:
 
 1. Reads the cart from cart-service. An empty cart returns **400**.
-2. Reads each item's price and stock from product-service. If any item is out of stock
-   (and not on backorder), not for sale (`status` false), or no longer exists, checkout
-   returns **409** with a `problems` list naming each item, and nothing is saved.
+2. Reads each item's price and stock from product-service. If any item asks for more than
+   its stock (`backorder` makes no difference), is not for sale (`status` false), or no longer
+   exists, checkout returns **409** with a `problems` list naming each item, and nothing is
+   saved.
 3. Saves the order and a `COMPLETED` payment (`/api/payments/order/{orderId}`) in one
    database transaction.
 4. Clears the cart. If that call fails, the order still stands and the failure is logged.
@@ -517,11 +531,11 @@ message (see Inventory).
 item, it reports a `StockShortage` and the order becomes **`UNFULFILLED`**, with
 `statusReason` naming each item, for example
 `"Not enough stock: product 6 (ordered 3, available 1)"` (`statusReason` is null for `PLACED`).
-This can only happen after checkout has already returned 201: on backorder (checkout accepts
-more than the stock) or when two customers buy the last units at the same moment. So clients
-should read the order again (`GET /api/orders/{id}`) instead of treating 201 as final. The
-payment stays `COMPLETED`, and the confirmation email has usually gone out already; neither is
-reversed yet.
+In the same transaction its payment changes from `COMPLETED` to **`REFUNDED`** (payments are
+simulated, so a refund is only a status change), and notification-service emails the customer
+that the order could not be fulfilled. This only happens when two customers buy the last units
+at the same moment, after checkout has already returned 201. So clients should read the order
+again (`GET /api/orders/{id}`) instead of treating 201 as final.
 
 Orders, order items and payments are stored in `order_db` (`customer_orders`, `order_items`,
 `payments`). Hibernate creates the tables (`config-repo/order-service.properties`).
@@ -564,49 +578,66 @@ order-service connects with `SPRING_ARTEMIS_BROKER_URL` (Docker: `tcp://artemis:
 Boot's default `localhost:61616`) and the `artemis` / `artemis` dev credentials. Its tests use
 an embedded broker, so they need no running Artemis.
 
-## Order confirmation emails (notification-service)
+## Order emails (notification-service)
 
-notification-service (host port 8087) consumes `OrderPlaced` and emails the customer an HTML
-order confirmation (order number, item table, total). In Compose the mail goes to **Mailpit**:
+notification-service (host port 8087) sends two kinds of HTML email:
+
+| Kind | Sent for | Content |
+| --- | --- | --- |
+| `ORDER_CONFIRMATION` | `OrderPlaced` (`orders.placed`, subscription `notification-service`) | Order number, item table, total |
+| `ORDER_UNFULFILLED` | `StockShortage` (`orders.stock-shortage`, subscription `notification-service.shortage`) | The items that were short, and that the payment was refunded |
+
+In Compose the mail goes to **Mailpit**:
 open `http://localhost:8025` to read it. Mailpit keeps mail in memory, so restarting it empties
 the inbox. Nothing is sent to real addresses.
 
 How a message is handled:
 
-- It arrives on the shared **durable** subscription `notification-service` on `orders.placed`.
-  While the service is down, Artemis keeps its messages (the Artemis console at
-  `http://localhost:8161` shows them under the `notification-service` queue) and delivers them
-  when it comes back, so no confirmation is lost.
-- One confirmation per order: each outcome is saved in `notification_db` (`notifications`, one
-  row per order). A message for an order that is already `SENT` is ignored, so a duplicate or
-  redelivered message never sends a second email.
+- It arrives on a shared **durable** subscription. While the service is down, Artemis keeps
+  its messages (the Artemis console at `http://localhost:8161` shows them under the
+  `notification-service` and `notification-service.shortage` queues) and delivers them when it
+  comes back, so no email is lost.
+- One email per order and kind: each outcome is saved in `notification_db` (`notifications`,
+  one row per order and kind). A message for an order whose email of that kind is already
+  `SENT` is ignored, so a duplicate or redelivered message never sends a second email.
+- The two topics are consumed in parallel, so a shortage can be handled before a slow
+  confirmation. A confirmation for an order that was already reported as unfulfilled is saved
+  as `SKIPPED` ("Order could not be fulfilled; the customer was already told"), so the customer
+  never gets "confirmed" after "cancelled".
 - If the mail server can't be reached, the row is saved as `FAILED` with the error and the
   message is rolled back. Artemis redelivers it every 2 s, up to 5 attempts in total, then moves
   it to the `DLQ` queue. A later attempt that succeeds turns the row into `SENT` and `attempts`
   shows how many tries it took.
 - An order without an email address is saved as `SKIPPED` and not retried.
 
-Log lines to look for: `Emailed order N confirmation to ... (attempt 1)` and, on failure,
-`Attempt 1 to email order N confirmation ... failed`.
+Log lines to look for: `Emailed order N ORDER_CONFIRMATION to ... (attempt 1)` (or
+`ORDER_UNFULFILLED`) and, on failure, `Attempt 1 to email order N ORDER_CONFIRMATION ... failed`.
 
 Endpoints, through the gateway at `http://localhost:8086/api/notifications`:
 
 | Method | Path | Who | Result |
 | --- | --- | --- | --- |
 | GET | `/` | ADMIN | All notifications, newest first |
-| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The notification for one order; 404 if there is none yet |
+| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The order's emails, oldest first; 404 if there are none yet |
 
-Example:
+Example (`/order/3`):
 
 ```json
-{
-  "id": 1, "orderId": 3, "eventId": "39795472-ce23-40e5-97a8-6e0750f01c9f",
-  "recipient": "customer@certainlyinstock.local",
-  "subject": "Your CertainlyInStock order #3 is confirmed",
-  "status": "SENT", "attempts": 1, "lastError": null,
-  "createdAt": "2026-12-07T23:25:38.403115Z", "sentAt": "2026-12-07T23:25:38.810756Z"
-}
+[
+  {
+    "id": 1, "orderId": 3, "kind": "ORDER_CONFIRMATION",
+    "eventId": "39795472-ce23-40e5-97a8-6e0750f01c9f",
+    "recipient": "customer@certainlyinstock.local",
+    "subject": "Your CertainlyInStock order #3 is confirmed",
+    "status": "SENT", "attempts": 1, "lastError": null,
+    "createdAt": "2026-12-07T23:25:38.403115Z", "sentAt": "2026-12-07T23:25:38.810756Z"
+  }
+]
 ```
+
+Databases created before email kinds existed are upgraded by `db-init`
+(`database/notification-upgrade.sql`): it adds the `kind` column and drops the old
+one-row-per-order constraint, which Hibernate can't do itself.
 
 To see a retry, stop Mailpit (`docker compose stop mailpit`), check out, and start it again
 within about 8 seconds (`docker compose start mailpit`). To see the durable subscription, stop

@@ -334,7 +334,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - Listener log lines already carry trace and span ids (Phase 7 checks they join order-service's trace in Zipkin).
 - **Next**: Phase 6, the inventory consumer in product-service (subscription `inventory`).
 
-**Phase 6: done 2026-12-07** (not yet committed)
+**Phase 6: done 2026-12-07** (committed)
 
 - **Same consumer setup as notification-service**: its own `OrderEvents` (subscription `inventory`), `OrderPlacedEvent` copy, and `JmsConfig` (converter plus a shared durable listener factory). product-service gets `spring-boot-starter-artemis`, the `x-artemis-environment` anchor, and `depends_on` artemis healthy in Compose.
 - **`StockDecrementService.apply`**, one `@Transactional`:
@@ -345,7 +345,7 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   1. product-service publishes `StockShortage {eventId, orderId, orderEventId, shortages[productId, requested, available], detectedAt}` to the topic **`orders.stock-shortage`**. The send uses the listener's transacted session, so it commits together with the OrderPlaced acknowledgement.
   2. order-service consumes it on the shared durable subscription **`order-service`** (`StockShortageListener` → `OrderFulfillmentService`) and sets the order to **`UNFULFILLED`**, with a new `statusReason` column, e.g. "Not enough stock: product 6 (ordered 3, available 1)". `OrderResponse` gained `statusReason`. An order that's already UNFULFILLED is left alone (idempotent); an unknown order is logged and ignored.
 - **Shortages survive a redelivery**: `processed_order_event` has a `shortages` column (`pid:requested:available,…`). If the database commit succeeded but the JMS commit didn't, the redelivered OrderPlaced doesn't touch stock but sends StockShortage again.
-- **Known gaps, not handled**: the payment stays `COMPLETED` and the confirmation email has usually already been sent when an order becomes UNFULFILLED. A follow-up could have notification-service subscribe to `orders.stock-shortage` and email the customer, and have order-service mark the payment for refund. Backorder now only means "checkout accepts more than the stock"; such orders always end up UNFULFILLED.
+- **Known gaps**: closed by the Phase 6 follow-up below (refund, unfulfilled email, checkout ignores backorder).
 - **No retry for bad data**: an invalid item is logged and skipped, without throwing. Only a database or broker error throws and gets redelivered.
 - **Schema**: `processed_order_event (event_id VARCHAR(64) PK, order_id BIGINT, processed_at TIMESTAMP WITH TIME ZONE, shortages VARCHAR(1000))` in `database/product.sql` (idempotent; works in H2 and Postgres; validated by `ddl-auto=validate`). `customer_orders.status_reason` is added by order-service's `ddl-auto=update`.
 - **Tests**:
@@ -353,4 +353,22 @@ The asynchronous-delivery demo (stop notification-service, check out, restart it
   - order-service 28/28. `StockShortageTests` (4): the order becomes UNFULFILLED with the reason in `GET /api/orders/{id}`; a repeated shortage keeps the first reason; an unknown order is ignored; a new order has no reason.
 - **Verified in Docker**: Artemis shows the subscriptions `inventory` and `notification-service` on `orders.placed`, and `order-service` on `orders.stock-shortage`, each with 1 consumer. Checkout of 2× product 4 (order 6) took stock **25 → 23**, and the email was still `SENT`. Product 6 set to stock 1 with backorder, then checkout of 3 (order 7): 201 PLACED, then **UNFULFILLED** "Not enough stock: product 6 (ordered 3, available 1)", with stock 0. One trace id runs through order-service → product-service → order-service. Product 6 was set back to 25 without backorder. Orders 1–5 were placed before Phase 6, so they never lowered stock.
 - **Next**: Phase 7, tracing across the broker. Both listener log lines already carry the same trace id as order-service's publish (`6b17432…` for order 6).
+
+**Phase 6 follow-up: done 2026-12-08** (not yet committed). Closes the known gaps above.
+
+- **Checkout ignores backorder**: it returns 409 whenever an item asks for more than its stock (`CheckoutTests.backorderDoesNotAllowOrderingBeyondStock`). `backorder` is still stored and returned by the stock API but changes nothing. A shortage can now only come from the race: two checkouts both pass the stock check for the last units.
+- **All-or-nothing stock**: if any item of an order is short, product-service changes **no** stock. The order is refunded, so taking stock for its other items would lose those units. Rows are locked in product-id order (no deadlocks between orders), and repeated lines for one product are summed.
+- **StockShortage carries `customerEmail` and `customerName`** (copied from OrderPlaced), so notification-service needs no lookup and doesn't depend on the confirmation having been processed.
+- **Refund**: `OrderFulfillmentService` sets the order's `COMPLETED` payment to `REFUNDED` in the same transaction that marks the order UNFULFILLED.
+- **Unfulfilled email**: notification-service subscribes to `orders.stock-shortage` as **`notification-service.shortage`**. Artemis names a shared durable subscription's queue after the subscription, so it can't reuse `notification-service`. It sends "We couldn't fulfil your CertainlyInStock order #N" (`templates/mail/order-unfulfilled.html`: short items, refund note).
+  - `notifications` gained `kind` (`ORDER_CONFIRMATION` / `ORDER_UNFULFILLED`), unique per (order, kind). `GET /api/notifications/order/{id}` now returns a **list**.
+  - `HtmlEmailSender` holds the shared render-and-send code.
+- **Ordering between topics**: the two listeners run in parallel. In Docker, a slow first SMTP connection let order 9's shortage email go out before its confirmation. Now a confirmation for an order already reported as unfulfilled is saved as `SKIPPED` ("Order could not be fulfilled; the customer was already told").
+- **Schema upgrade**: Hibernate `update` can't drop the old unique constraint on `order_id` or fill a new NOT NULL column. `database/notification-upgrade.sql`, run by `db-init` on `notification_db`, adds `kind` (default `ORDER_CONFIRMATION`) and drops any single-column unique constraint on `order_id`. It's idempotent and does nothing on a fresh volume. Verified on the existing volume.
+- **Tests**: product-service 23/23 (all-or-nothing, customer fields on the shortage, repeated lines summed); order-service 28/28 (payment REFUNDED, PLACED keeps COMPLETED, backorder 409); notification-service 13/13 (unfulfilled email content, both emails kept per order, duplicate shortage sends one email, no address → SKIPPED, confirmation skipped after a shortage).
+- **Verified in Docker** with the race forced by pausing the `inventory` queue (Jolokia / Artemis console `pause()` / `resume()`):
+  - Product 6 had stock 1, and two checkouts (orders 10 and 11) both returned 201.
+  - After resume: order 10 PLACED, payment COMPLETED, confirmation SENT. Order 11 UNFULFILLED "Not enough stock: product 6 (ordered 1, available 0)", payment REFUNDED, ORDER_UNFULFILLED SENT, confirmation SKIPPED. Stock ended at 0.
+  - An over-stock checkout with backorder on returned 409. Product 6 was set back to 25.
+- **Demo correction**: "stop product-service, then place two orders" doesn't work, because checkout calls product-service synchronously for stock. Pausing the `inventory` queue is the way to show the race.
 
