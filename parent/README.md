@@ -1,5 +1,75 @@
 # Certainly In Stock
 
+An online storefront built from Spring Boot microservices behind one API gateway. Keycloak
+handles login, Eureka finds services, Config Server serves their settings, and ActiveMQ Artemis
+(JMS) carries order events between services. This README covers running, calling and observing
+the system; the course overview is in `../README.md`.
+
+## At a glance
+
+### Useful URLs (Docker Compose)
+
+| What | URL | Login |
+| --- | --- | --- |
+| API gateway (send every API call here) | `http://localhost:8086` | Keycloak token ([Authentication](#authentication-keycloak)) |
+| Keycloak admin console | `http://localhost:8180` | `admin` / `admin` |
+| Mailpit inbox (every email the system sends) | `http://localhost:8025` | none |
+| Artemis console (topics, queues, DLQ) | `http://localhost:8161/console` | `artemis` / `artemis` |
+| Zipkin (traces) | `http://localhost:9411` | none |
+| Eureka dashboards | `http://localhost:8761`, `:8762`, `:8763` | none |
+| Gateway health | `http://localhost:8086/actuator/health` | none |
+
+Test users: `admin@certainlyinstock.local` / `admin1234` and `customer@certainlyinstock.local` /
+`customer1234`. All of these are development values only.
+
+### How an order flows (JMS)
+
+Checkout itself is a normal HTTP call. Everything that follows travels over two Artemis topics:
+
+```
+client --POST /api/orders/checkout/{userId}--> gateway --> order-service
+   checks the cart and stock over HTTP, saves the order and a COMPLETED payment, returns 201 PLACED
+                                     |
+                                     | OrderPlaced
+                                     v
+                            topic orders.placed
+                 +-------------------+----------------------+
+                 | "inventory"                              | "notification-service"
+                 v                                          v
+          product-service                          notification-service
+   lowers stock (all or nothing)            emails ORDER_CONFIRMATION (Mailpit)
+                 |
+                 | StockShortage, only if an item can't be covered
+                 | (two checkouts raced for the last units)
+                 v
+         topic orders.stock-shortage
+       +---------+-------------------------------+
+       | "order-service"                         | "notification-service.shortage"
+       v                                         v
+  order-service                          notification-service
+  order UNFULFILLED, payment REFUNDED    emails ORDER_UNFULFILLED (Mailpit)
+```
+
+The quoted names are the durable subscriptions; Artemis shows each one as a queue of that name.
+
+| Message | Topic | Published by | Consumed by (subscription) | Details |
+| --- | --- | --- | --- | --- |
+| `OrderPlaced` | `orders.placed` | order-service, after the order commits | product-service (`inventory`), notification-service (`notification-service`) | [OrderPlaced message](#orderplaced-message-jms) |
+| `StockShortage` | `orders.stock-shortage` | product-service, when it can't cover an order | order-service (`order-service`), notification-service (`notification-service.shortage`) | [Stock goes down when an order is placed](#stock-goes-down-when-an-order-is-placed-jms) |
+
+- **Topics, not queues**: every subscriber gets its own copy, so adding a consumer doesn't
+  change the publisher.
+- **Nothing lost while a consumer is down**: the subscriptions are durable, so Artemis keeps the
+  messages and delivers them when the service comes back.
+- **Safe to retry**: a listener that fails is retried every 2 s, 5 attempts in total, and the
+  message then goes to the `DLQ`. Every consumer recognises a message it has already handled,
+  so stock is never lowered twice and no email is sent twice.
+- **One trace**: Zipkin shows the checkout and every consumer it triggers as a single trace; the
+  gateway returns its id in the `X-Correlation-ID` header ([Tracing across JMS](#tracing-across-jms-zipkin)).
+
+To see the whole flow, including a shortage, run the Orders-JMS Postman collection
+([Postman](#postman)) with Mailpit and Zipkin open.
+
 ## Run with Docker Compose
 
 From this directory, build and start the complete stack:
@@ -59,6 +129,13 @@ View the dashboards at `http://localhost:8761`, `http://localhost:8762`, and
 curl -H 'Accept: application/json' http://localhost:8761/eureka/apps
 ```
 
+Check Config Server at `http://localhost:8080/auth-service/database` and application
+health at `http://localhost:8086/actuator/health` (gateway) or on each service's own port
+(8081–8085, 8087).
+
+Use `docker compose logs` for logs and `docker compose down` to stop the stack
+while retaining database data.
+
 ### Database setup (automatic)
 
 There is nothing to run by hand. On every `docker compose up`, the one-shot `db-init`
@@ -96,12 +173,6 @@ redelivered after 2 seconds, up to 5 attempts, and then moved to the `DLQ` addre
 (`artemis/broker.properties`). Those settings are copied in when the container is first
 created, so after changing them recreate the broker with
 `docker compose up -d --force-recreate artemis`.
-
-Check Config Server at `http://localhost:8080/auth-service/database` and application
-health at `http://localhost:8086/actuator/health` (gateway) or on each service's own port (8081–8085).
-
-Use `docker compose logs` for logs and `docker compose down` to stop the stack
-while retaining database data.
 
 ## Run locally without Docker
 
@@ -267,6 +338,7 @@ work once. Keycloak's own "Forgot password?" link on its login page does the sam
 | product-service | `GET` (products and stock) is public; create, update, delete and setting stock: ADMIN |
 | cart-service | CUSTOMER or ADMIN |
 | payment / order service | CUSTOMER or ADMIN; list all orders, list all, update and delete payments: ADMIN |
+| notification-service | An order's emails: CUSTOMER or ADMIN; all notifications: ADMIN |
 
 `/actuator/health` is public on every service. A missing or invalid token returns 401; a
 valid token without the required role returns 403. Owner checks (a customer may only
@@ -595,7 +667,7 @@ published messages are dropped. To watch messages by hand, start a temporary sub
 check out:
 
 ```sh
-docker compose exec artemis /var/lib/artemis-instance/bin/artemis consumer   --destination topic://orders.placed --message-count 1 --user artemis --password artemis --verbose
+docker compose exec artemis /var/lib/artemis-instance/bin/artemis consumer --destination topic://orders.placed --message-count 1 --user artemis --password artemis --verbose
 ```
 
 order-service connects with `SPRING_ARTEMIS_BROKER_URL` (Docker: `tcp://artemis:61616`; locally
@@ -709,3 +781,21 @@ The same trace id appears in every service's log lines, e.g.
 `[notification-service,6b17631e…,…] Emailed order 15 ORDER_UNFULFILLED`. Database queries and
 SMTP time inside the listeners are not broken down further. A consumer span's length includes
 its database work.
+
+### Troubleshooting messages and email
+
+- **Checkout returned 201 but stock didn't change and no email arrived.** In the Artemis console,
+  open Queues and look at `inventory` and `notification-service`: each should have 1 consumer and
+  should not be paused. A stopped Orders-JMS Postman run can leave `inventory` paused; run its
+  folder 6, or call `resume()` on the queue.
+- **A message keeps failing.** After 5 attempts it moves to the `DLQ` queue; the service's log
+  shows why each attempt failed. Once the cause is fixed, `retryMessages()` on the `DLQ` queue
+  (Artemis console, Operations) sends the messages back to their original queues.
+- **No email in Mailpit.** `GET /api/notifications/order/{orderId}` shows what happened:
+  `FAILED` with `lastError` (usually Mailpit was down), or `SKIPPED` with the reason (no address,
+  or the order was already reported as unfulfilled). Restarting Mailpit empties its inbox.
+- **Messages sent before a service ever started are missing.** A topic keeps messages only for
+  subscriptions that already exist, so on a brand-new broker each consumer must have started once.
+  After that, its durable subscription keeps messages while it is down.
+- **A checkout's trace is missing in Zipkin.** Spans arrive a few seconds after the request. Use
+  the id from the gateway's `X-Correlation-ID` header, not one from a direct service call.
