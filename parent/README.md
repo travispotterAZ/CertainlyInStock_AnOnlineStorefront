@@ -79,6 +79,28 @@ does not work in PowerShell).
 This script creates new tables; it does not migrate existing tables. Keep future
 schema changes in separate SQL migrations instead of resetting the data volume.
 
+### Populate the Storefront Product Catalog
+
+After initializing the product database schema, populate the storefront with
+eight demonstration products:
+
+```sh
+docker compose exec database psql -U postgres -d product_db -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/database/product-seed.sql
+```
+
+The seed script initializes the catalog with clothing and footwear products,
+including prices, image paths, and product status values.
+
+The script can also be executed against an existing product database. Products
+with matching category values are skipped to prevent duplicate insertions
+during repeated setup.
+
+Product data persists in the PostgreSQL volume and remains available after
+restarting the application.
+
+The seed script must be executed separately from the schema initialization
+script and does not require resetting the database volume.
+
 Check Config Server at `http://localhost:8080/auth-service/database` and application
 health at `http://localhost:8086/actuator/health` (gateway) or on each service's own port (8081–8085).
 
