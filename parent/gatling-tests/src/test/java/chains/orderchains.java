@@ -11,7 +11,7 @@ public final class orderchains {
 
     public static final ChainBuilder checkoutPreview =
             exec(http("Checkout Preview (JWT -> cart-service)")
-                    .get("/api/payments/checkout-preview/1")
+                    .get("/api/payments/checkout-preview/#{customerUserId}")
                     .header("Authorization", "Bearer #{accessToken}")
                     .check(status().is(200)));
 
