@@ -308,6 +308,30 @@ itself before each request that needs a fresh token, so it works on its own. Run
 order: the creates remember the new product ids that the update and delete then use. Each
 run adds three products and deletes one.
 
+`../postman/CertainlyInStock-Orders-JMS.postman_collection.json` covers checkout, stock,
+payments, notifications and the JMS flows between them. It works on its own: its pre-request
+script keeps admin and customer tokens fresh, folder 0 creates a demo product with 5 in stock,
+and folder 6 deletes it again. Run the whole collection in order:
+
+```sh
+npx newman run ../postman/CertainlyInStock-Orders-JMS.postman_collection.json
+```
+
+| Folder | What it shows |
+| --- | --- |
+| 0. Setup | Demo product, stock set by admin (customer gets 403), stock is public |
+| 1. Checkout | 201 `PLACED` with Location; correct total; `COMPLETED` payment; cart emptied |
+| 2. Async results (JMS) | One `OrderPlaced`, two consumers: stock 5 → 3, `ORDER_CONFIRMATION` `SENT`, the email in Mailpit (REST API) |
+| 3. Rejected checkouts | Empty cart 400; more than the stock 409, even with backorder on; 401 and 403 rules |
+| 4. Shortage race (JMS reply flow) | Pauses the `inventory` queue (Artemis Jolokia API), places two orders for the last unit, resumes: the second becomes `UNFULFILLED`, payment `REFUNDED`, `ORDER_UNFULFILLED` email, stock 0 |
+| 5. Admin views | All orders and all notifications |
+| 6. Cleanup | Resumes the queue, deletes the demo product |
+
+Asynchronous checks wait `asyncWaitMs` (3 s) first. The checkout requests print their Zipkin
+trace URL to the Postman console (from the gateway's `X-Correlation-ID` header). A full run
+takes about 15–30 s, adds four orders, and passes 75 assertions. If a run stops inside folder
+4, run folder 6 so the `inventory` queue isn't left paused.
+
 ### Configuration
 
 Keycloak settings are served by Config Server (`config-repo/application.properties` and

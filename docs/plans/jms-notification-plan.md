@@ -248,6 +248,14 @@ Postman sends requests and checks the responses. It can't see the broker or the 
 
 The asynchronous-delivery demo (stop notification-service, check out, restart it) is done live in the video rather than in Postman, because Postman can't stop containers.
 
+**As built (2026-12-08):** `postman/CertainlyInStock-Orders-JMS.postman_collection.json`, 40 requests in folders 0–6 (see the README's Postman section). Differences from the table above:
+
+- **Self-contained**: a collection pre-request script fetches and refreshes both tokens (no login folder). Folder 0 creates a demo product with stock 5 instead of relying on seeded products, and folder 6 (cleanup) deletes it.
+- **Folder 4 "Shortage race"** (added): pauses the `inventory` queue through Artemis's Jolokia API, places two orders for the last unit, and resumes. It then checks UNFULFILLED with the reason, payment REFUNDED, the ORDER_UNFULFILLED email, and stock 0. The Jolokia body is built in a pre-request script, because the MBean name's quotes would break a `{{variable}}` in raw JSON.
+- **Folder 3** also proves backorder no longer allows ordering beyond stock (409). Admin views moved to folder 5.
+- **Waiting**: async checks use a fixed pre-request delay, `asyncWaitMs` (3 s), not polling.
+- **Verified**: two consecutive Newman runs against the Docker stack each gave 42 requests (40 plus 2 token fetches) and 75/75 assertions passed. The queue was left running with no messages waiting.
+
 ## 9. Risks, gotchas, and known limitations
 
 - **Boot 4 / Spring Framework 7 API changes**: Jackson 3 message-converter class names and some auto-configuration packages moved. Check against Boot 4.1 docs.
