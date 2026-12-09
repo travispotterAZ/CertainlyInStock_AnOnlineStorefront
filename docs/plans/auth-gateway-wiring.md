@@ -1,7 +1,7 @@
 # Wiring auth-service into the API Gateway — Plan
 
 **Branches:** `feature/api-gateway` (merged to `main` first) → `auth_updates` (rebased onto `main`)
-**Status:** Implemented and verified locally, 2026-11-09. **Not yet committed or pushed:** the final Eureka adjustments, docs and Postman changes are in the working tree, and the rebased `auth_updates` still needs a force-push (see §0).
+**Status:** Implemented 2026-11-09 and merged to `main` with `auth_updates` (PRs #6 and #7). Later work replaced parts of it; the READMEs describe the current system.
 **Related:** [auth-implementation-plan.md](auth-implementation-plan.md) §7 (gateway integration), [api-gateway-review-fixes.md](api-gateway-review-fixes.md)
 
 ## 0. Outcome

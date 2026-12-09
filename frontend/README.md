@@ -172,6 +172,8 @@ docker compose start
 
 Database records are retained in the persistent PostgreSQL volume.
 
-Removing the Keycloak container may reset registered accounts while
-their corresponding User Service profiles remain in PostgreSQL.
-Avoid removing containers or database volumes unless a reset is intended.
+Removing the Keycloak container resets its accounts to the realm file
+(registered customers are lost) while their User Service profiles remain in
+PostgreSQL. In the `dev` profile a re-created account with the same email is
+linked back to its existing profile on first login. Avoid removing containers
+or database volumes unless a reset is intended.

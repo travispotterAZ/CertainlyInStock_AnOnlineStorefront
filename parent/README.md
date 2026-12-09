@@ -3,7 +3,7 @@
 An online storefront built from Spring Boot microservices behind one API gateway. Keycloak
 handles login, Eureka finds services, Config Server serves their settings, and ActiveMQ Artemis
 (JMS) carries order events between services. This README covers running, calling and observing
-the system; the course overview is in `../README.md`.
+the system; the project overview and quick start are in [`../README.md`](../README.md).
 
 ## At a glance
 
@@ -524,8 +524,8 @@ User endpoints live in user-service (host port 8082 in Compose), so the base URL
 
 The `/me` endpoint is available to authenticated customers and administrators.
 It identifies the caller using the JWT `sub` claim rather than a supplied
-user ID. If no corresponding User Service profile exists, it returns 404.
-
+user ID. If no corresponding User Service profile exists, it creates one from the
+token's email, name and role (see [Authentication](#authentication-keycloak)).
 
 The controller accepts the User entity directly; no request DTO is used.
 Example POST or PUT body:
@@ -662,6 +662,24 @@ they do not require Docker or Config Server. The product test classes activate
 the `test` profile to use an isolated H2 database rather than the running PostgreSQL
 database.
 
+## Cart
+
+Carts live in cart-service (host port 8084 in Compose). Through the gateway the base URL is
+`http://localhost:8086/users/{userId}/cart`, where `{userId}` is the numeric user-service
+profile id (get it from `GET /certainlyinstock/users/me`). Every endpoint needs a CUSTOMER or
+ADMIN token, and a customer may only use their own cart (see Owner checks); otherwise 403.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/` | The cart: `{"userId", "items": [{"productId", "quantity"}]}` |
+| POST | `/items` | Adds an item, body `{"productId":4,"quantity":2}`; 201 with the item |
+| PUT | `/items/{productId}` | Sets the quantity, body `{"quantity":3}` |
+| DELETE | `/items/{productId}` | Removes one item; 204 |
+| DELETE | `/items` | Empties the cart; 204 |
+
+The cart holds product ids and quantities only. Prices and stock are read from
+product-service at checkout.
+
 ## Orders and checkout
 
 Orders live in order-service (host port 8085 in Compose). Through the gateway the base URL is
@@ -720,6 +738,24 @@ again (`GET /api/orders/{id}`) instead of treating 201 as final.
 
 Orders, order items and payments are stored in `order_db` (`customer_orders`, `order_items`,
 `payments`). Hibernate creates the tables (`config-repo/order-service.properties`).
+
+### Payments
+
+Checkout creates each order's payment itself. The payments API, at
+`http://localhost:8086/api/payments`, exposes those records and also allows creating payments
+directly (the Gatling simulations do this). Payments are simulated: no money moves.
+
+| Method | Path | Who | Result |
+| --- | --- | --- | --- |
+| GET | `/` | ADMIN | All payments |
+| GET | `/{id}` | CUSTOMER, ADMIN | One payment; 404 if missing |
+| GET | `/order/{orderId}` | CUSTOMER, ADMIN | The order's payments |
+| POST | `/` | CUSTOMER, ADMIN | Creates a payment, body `{"orderId", "userId", "amount", "paymentMethod", "status"}`; 201 |
+| PUT | `/{id}` | ADMIN | Updates a payment |
+| DELETE | `/{id}` | ADMIN | Deletes a payment; 204 |
+| GET | `/checkout-preview/{userId}` | CUSTOMER, ADMIN | The user's cart as order-service sees it (see Token propagation) |
+
+Payment endpoints do not check that the payment belongs to the caller.
 
 ### OrderPlaced message (JMS)
 
@@ -887,3 +923,33 @@ its database work.
   After that, its durable subscription keeps messages while it is down.
 - **A checkout's trace is missing in Zipkin.** Spans arrive a few seconds after the request. Use
   the id from the gateway's `X-Correlation-ID` header, not one from a direct service call.
+
+## Stress testing (Gatling)
+
+The `gatling-tests` module holds Gatling simulations that run against the gateway of a running
+stack (start it with Docker Compose first and wait for Eureka). Run them from this directory:
+
+```sh
+./mvnw -pl gatling-tests gatling:test -Dgatling.simulationClass=simulations.SystemStressTest
+```
+
+| Simulation | What it does | Options (`-D...`, defaults) |
+| --- | --- | --- |
+| `simulations.SystemStressTest` | The whole system: a customer journey (browse products, read the cart, checkout preview, create and read a payment), one user cycling cart writes, admin reads across users and payments, 401/403 checks on every protected service, and a few registrations and password resets | `users` 20, `duration` 30 s |
+| `simulations.OrderServiceStressTest` | The payments API: customers create and read payments, admins list, create and delete them, plus 401/403 checks | `users` 10, `duration` 60 s |
+| `simulations.ScalabilityTest` | Ramps customers up to `maxUsers`, each creating and reading payments | `maxUsers` 20, `rampSeconds` 10, `duration` 30 s |
+
+Every simulation also accepts `gatewayUrl` (default `http://localhost:8086`), `tokenUrl` (the
+Keycloak token endpoint) and `clientId` (`certainlyinstock-api`). Each run passes only if the
+95th-percentile response time is under 3 s and more than 95% of requests succeed
+(`ScalabilityTest`: 5 s and 90%). The HTML report is written to `gatling-tests/target/gatling/`.
+
+Notes:
+
+- The simulations log in as the test users. `SystemStressTest` fetches each user's token and
+  `/me` id once and shares them across virtual users, so a long run can outlive the 5-minute
+  token; keep `duration` under that.
+- The auth smoke scenario registers a new customer per virtual user, so every run adds users
+  to Keycloak and `user_db`.
+- To watch the load in Zipkin, open `http://localhost:9411` during or after the run; each
+  request is its own trace.

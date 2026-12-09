@@ -1,6 +1,6 @@
 # Token Propagation Between Services
 
-**Branch:** `auth_updates` · **Related:** [auth-implementation-plan.md](plans/auth-implementation-plan.md) §6
+**Branch:** `auth_updates` (merged to `main`, PRs #6 and #7) · **Related:** [auth-implementation-plan.md](plans/auth-implementation-plan.md) §6
 
 A user logs in once at Keycloak and gets a JWT access token. That same token travels with the request through the gateway and from one service to the next, so every service knows **who the user is and what roles they have**, and checks it for itself.
 
@@ -77,7 +77,7 @@ Without propagation, step 8 would carry no token, cart-service would answer **40
 | Call | Token used | Why | Our example |
 |---|---|---|---|
 | Client → gateway → service | **User's token**, forwarded unchanged | The gateway only routes; services decide | Every gateway route |
-| Service → service **for a user** | **User's token**, propagated | The downstream service must act for, and check, that user | order-service → cart-service (checkout preview) |
+| Service → service **for a user** | **User's token**, propagated | The downstream service must act for, and check, that user | order-service → cart-service (checkout preview, checkout); order-service → product-service (checkout); cart-service → user-service (`/me`, for the owner check) |
 | Service → service, **no user** | **The service's own token** (client credentials) | No user is logged in yet | auth-service → user-service (creating the profile on registration) |
 
 ## 4. How it is built
@@ -147,7 +147,7 @@ Whose token, where it went, and an address that came from Eureka rather than a h
 
 - **The load-balanced client must be opt-in.** As an ordinary `RestClient.Builder` bean, the Eureka client picked it up too and tried to resolve the Eureka servers' own hostnames as service names, so registration broke while every test still passed. It is now `@Bean(defaultCandidate = false)` and injected with `@LoadBalanced`. Testing in Docker caught it.
 - **The token lives in a thread-local.** Calls made on another thread (`@Async`) need the security context copied, for example with `DelegatingSecurityContextExecutor`.
-- **No owner check yet.** The preview does not check that cart 1 belongs to the caller; that gap exists across the services (auth plan §11).
+- **Owner checks came later.** When this was first built, the preview did not check that the cart belonged to the caller. cart-service now does: it forwards the same token to user-service's `/me` and compares the profile id with the cart's `userId` (403 otherwise). Orders and notifications check the token's email. Payments still have no owner check.
 
 ## 7. Demo script (about 30 seconds)
 
