@@ -113,7 +113,7 @@
       "publicClient": false,
       "protocol": "openid-connect",
       "clientAuthenticatorType": "client-secret",
-      "secret": "dev-auth-service-secret",
+      "secret": "${KEYCLOAK_CLIENT_SECRET}",
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "implicitFlowEnabled": false,
@@ -138,7 +138,7 @@
       "enabled": true,
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "admin1234", "temporary": false }
+        { "type": "password", "value": "${DEMO_ADMIN_PASSWORD}", "temporary": false }
       ],
       "realmRoles": ["ADMIN", "CUSTOMER"]
     },
@@ -150,7 +150,7 @@
       "enabled": true,
       "emailVerified": true,
       "credentials": [
-        { "type": "password", "value": "customer1234", "temporary": false }
+        { "type": "password", "value": "${DEMO_CUSTOMER_PASSWORD}", "temporary": false }
       ],
       "realmRoles": ["CUSTOMER"]
     }

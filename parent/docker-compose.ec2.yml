@@ -1,0 +1,78 @@
+x-ec2-token-issuer: &ec2-token-issuer
+  KEYCLOAK_ISSUER_URI: "http://${EC2_PUBLIC_IP:?Set EC2_PUBLIC_IP}:8086/keycloak/realms/certainlyinstock"
+
+services:
+  configserver:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/configserver:${ECR_IMAGE_TAG:-v1}"
+    environment:
+      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:/config-repo/
+    volumes:
+      - type: bind
+        source: ./configserver/src/main/resources/config-repo
+        target: /config-repo
+        read_only: true
+        bind:
+          create_host_path: false
+
+  eureka:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/eurekaserver:${ECR_IMAGE_TAG:-v1}"
+
+  api-gateway:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/api-gateway:${ECR_IMAGE_TAG:-v1}"
+    ports: !override
+      - "0.0.0.0:8086:8080"
+    environment:
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health
+      MANAGEMENT_ENDPOINT_GATEWAY_ACCESS: "none"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  keycloak:
+    environment:
+      KC_HOSTNAME: "http://${EC2_PUBLIC_IP:?Set EC2_PUBLIC_IP}:8086/keycloak"
+      KC_BOOTSTRAP_ADMIN_PASSWORD: "${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD}"
+      KEYCLOAK_CLIENT_SECRET: "${KEYCLOAK_CLIENT_SECRET:?Set KEYCLOAK_CLIENT_SECRET}"
+      DEMO_ADMIN_PASSWORD: "${DEMO_ADMIN_PASSWORD:?Set DEMO_ADMIN_PASSWORD}"
+      DEMO_CUSTOMER_PASSWORD: "${DEMO_CUSTOMER_PASSWORD:?Set DEMO_CUSTOMER_PASSWORD}"
+
+  auth-service:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/auth-service:${ECR_IMAGE_TAG:-v1}"
+    environment:
+      <<: *ec2-token-issuer
+      KEYCLOAK_CLIENT_SECRET: "${KEYCLOAK_CLIENT_SECRET:?Set KEYCLOAK_CLIENT_SECRET}"
+
+  user-service:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/user-service:${ECR_IMAGE_TAG:-v1}"
+    environment: *ec2-token-issuer
+
+  product-service:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/product-service:${ECR_IMAGE_TAG:-v1}"
+    environment: *ec2-token-issuer
+
+  cart-service:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/cart-service:${ECR_IMAGE_TAG:-v1}"
+    environment: *ec2-token-issuer
+
+  order-service:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/order-service:${ECR_IMAGE_TAG:-v1}"
+    environment: *ec2-token-issuer
+
+  notification-service:
+    build: !reset null
+    # The v1 tag points to a build attestation. Pin the runnable amd64 image.
+    image: "${ECR_NOTIFICATION_IMAGE:-${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/notification-service@sha256:bcd7c4b7eec3e01b726a4a199a587a130865db94435b8074e00fb50bd98f1bdd}"
+    environment: *ec2-token-issuer
+
+  frontend:
+    build: !reset null
+    image: "${ECR_REGISTRY:-994354357190.dkr.ecr.us-east-2.amazonaws.com}/certainlyinstock/frontend:${ECR_IMAGE_TAG:-v1}"
+    profiles: [storefront]

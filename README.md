@@ -116,6 +116,64 @@ Docker Desktop must be running before starting the application.
 Full instructions (authentication, every endpoint, the JMS order flow, emails, tracing and the
 Postman collections) are in [`parent/README.md`](parent/README.md).
 
+## Deploy the HTTP API demo to EC2
+
+On the instance, check out `deploy` and run the following from the repository root with Docker
+Engine, Compose 2.24.4 or newer, AWS CLI, and OpenSSL. Substitute the instance's public IPv4 address.
+Create `parent/.env.ec2` once and keep it for later deployments. The EC2 override pulls prebuilt
+application images from Amazon ECR in `us-east-2`. It defaults to `v1` and pins the runnable
+notification-service image by digest. To deploy another release, set `ECR_IMAGE_TAG` and the
+full `ECR_NOTIFICATION_IMAGE` reference in `parent/.env.ec2`. The Git checkout supplies the
+Compose files, Keycloak realm, database setup, and the configuration served by Config Server.
+
+```sh
+ec2_public_ip=203.0.113.10
+(
+  umask 077
+  set -C
+  cat > parent/.env.ec2 <<EOF
+EC2_PUBLIC_IP=$ec2_public_ip
+KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -hex 24)
+KEYCLOAK_CLIENT_SECRET=$(openssl rand -hex 32)
+DEMO_ADMIN_PASSWORD=$(openssl rand -hex 24)
+DEMO_CUSTOMER_PASSWORD=$(openssl rand -hex 24)
+EOF
+)
+```
+
+Authenticate Docker to the registry using AWS credentials with ECR pull permissions.
+Use the same Docker user for login and Compose. [Amazon ECR private registry authentication](https://docs.aws.amazon.com/AmazonECR/latest/userguide/registry_auth.html)
+
+```sh
+aws ecr get-login-password --region us-east-2 |
+  docker login --username AWS --password-stdin 994354357190.dkr.ecr.us-east-2.amazonaws.com
+
+compose_ec2() {
+  docker compose --env-file parent/.env.ec2 \
+    -f parent/docker-compose.yml -f parent/docker-compose.ec2.yml "$@"
+}
+
+compose_ec2 pull
+compose_ec2 up -d --no-build --wait api-gateway
+compose_ec2 up -d --no-build --wait --remove-orphans
+```
+
+The first `up` gives Keycloak and the gateway time to start before Compose launches the rest
+of the API stack. The EC2 override publishes only the API gateway on TCP `8086`. Your browser
+or Postman connects to `http://EC2_PUBLIC_IP:8086` when the instance security group allows
+inbound TCP `8086` from your client. HTTP sends credentials and tokens in plaintext, so use
+the generated demo credentials for these requests.
+
+Open `http://EC2_PUBLIC_IP:8086/certainlyinstock/product-service/products` in a browser to see
+the catalog response. For the Postman collections, set `gatewayUrl` to
+`http://EC2_PUBLIC_IP:8086`, `keycloakUrl` to `http://EC2_PUBLIC_IP:8086/keycloak`, and
+`adminPassword` and `customerPassword` to the matching values in `parent/.env.ec2`. The gateway
+forwards the Keycloak token request for this realm. Keycloak administration, Mailpit, and the
+Artemis console stay on the instance's loopback interface.
+
+Use the base Compose file for the React storefront on localhost. The browser's Keycloak
+adapter requires a secure context for storefront login on an external address.
+
 ## Service Ports
 
 | Service | Port |
@@ -128,7 +186,8 @@ Postman collections) are in [`parent/README.md`](parent/README.md).
 | Payment/Order Service | 8085 |
 | API Gateway (single entry point) | 8086 |
 | Notification Service | 8087 |
-| Eureka (three peers) | 8761, 8762, 8763 |
+| Eureka | 8761 |
+| Storefront | 3000 |
 | Keycloak | 8180 |
 | Mailpit (inbox UI / SMTP) | 8025 / 1025 |
 | ActiveMQ Artemis (console / JMS) | 8161 / 61616 |

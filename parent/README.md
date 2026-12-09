@@ -16,7 +16,7 @@ the system; the course overview is in `../README.md`.
 | Mailpit inbox (every email the system sends) | `http://localhost:8025` | none |
 | Artemis console (topics, queues, DLQ) | `http://localhost:8161/console` | `artemis` / `artemis` |
 | Zipkin (traces) | `http://localhost:9411` | none |
-| Eureka dashboards | `http://localhost:8761`, `:8762`, `:8763` | none |
+| Eureka dashboard | `http://localhost:8761` | none |
 | Gateway health | `http://localhost:8086/actuator/health` | none |
 | React storefront (run separately with Vite) | `http://localhost:5173` | Keycloak customer account |
 
@@ -79,8 +79,8 @@ From this directory, build and start the complete stack:
 docker compose up --build -d
 ```
 
-Each Dockerfile compiles its service with Maven and Java 21, then runs the
-executable JAR in a Java 21 runtime image. No local JAR build is required.
+Each backend Dockerfile compiles its service with Maven and Java 21, then runs the
+executable JAR in a Java 21 runtime image. Compose also builds the React storefront.
 
 | Container | Host port |
 | --- | --- |
@@ -92,39 +92,31 @@ executable JAR in a Java 21 runtime image. No local JAR build is required.
 | order-service (payments API) | 8085 |
 | api-gateway (single entry point) | 8086 |
 | notification-service (order confirmation emails) | 8087 |
-| eureka1 | 8761 |
-| eureka2 | 8762 |
-| eureka3 | 8763 |
+| eureka | 8761 |
+| frontend | 3000 |
 | database (PostgreSQL) | 5432 |
 | keycloak (login, tokens, admin console) | 8180 |
 | mailpit (dev email inbox: web UI / SMTP) | 8025 / 1025 |
 | artemis (JMS broker: web console / JMS) | 8161 / 61616 |
 | zipkin (traces) | 9411 |
 
-All Java containers listen on port 8080 internally. Config Server uses its bundled
-`config-repo` with the `native` profile. It waits for PostgreSQL. The three Eureka
-peers then load `eureka-server.properties` and their respective `peer1`, `peer2`, or
-`peer3` configuration from Config Server. Each peer registers with and replicates
-to the other two; they start concurrently without depending on each other's health.
-The application services wait for database setup (`db-init`, below), Config Server, and all three peers.
-The gateway waits for Config Server and the peers. Compose enables the `database`
-profile and requires Config Server for the six application services.
+All Spring services listen on port 8080 internally. Config Server uses its bundled
+`config-repo` with the `native` profile. It waits for PostgreSQL, then serves the
+configuration for the standalone Eureka registry. The application services wait for
+database setup (`db-init`, below), Config Server, and Eureka. The gateway waits for
+Config Server and Eureka.
 
-All services, including Config Server and the gateway, register with Eureka and
-fetch the registry. Their `eureka.client.serviceUrl.defaultZone` includes
-`http://eureka1:8080/eureka/`, `http://eureka2:8080/eureka/`, and
-`http://eureka3:8080/eureka/`, allowing clients to fail over between peers.
-Config Server starts independently of discovery so the peers can obtain their
-configuration. Shared client settings live in `config-repo/application.properties`;
-Config Server's own client settings live in its local `application.properties`.
+Config Server, the gateway, and the application services register with Eureka at
+`http://eureka:8080/eureka/`. Compose publishes the storefront on
+`http://localhost:3000` and serves its `/backend` requests through the gateway.
+Published ports bind to loopback. See the root README for EC2 access over SSH.
 
 The gateway resolves `lb://cart-service`, `lb://user-service`,
 `lb://product-service`, `lb://order-service`, and `lb://notification-service` through Eureka. Requests retain
 their existing paths. Registry propagation and client caching can take roughly
 90 seconds after startup before a newly registered service is routable.
 
-View the dashboards at `http://localhost:8761`, `http://localhost:8762`, and
-`http://localhost:8763`. Inspect any peer's registry with:
+View the dashboard at `http://localhost:8761` or inspect the registry with this command.
 
 ```sh
 curl -H 'Accept: application/json' http://localhost:8761/eureka/apps
@@ -267,9 +259,9 @@ For a single local registry, pass
 `--eureka.client.register-with-eureka=false --eureka.client.fetch-registry=false`
 to Eureka. For three local peers, run three copies with ports 8761, 8762, and 8763
 and set each peer's `--eureka.client.serviceUrl.defaultZone` to the other two
-localhost URLs. Local clients default to all three localhost ports; set
-`EUREKA_SERVICE_URL` to override the list. The Compose peer profiles use Docker
-hostnames and are intended for running inside Compose.
+localhost URLs. Local clients default to all three localhost ports. Set
+`EUREKA_SERVICE_URL` to override the list. Compose uses the standalone registry
+at `http://eureka:8080/eureka/`.
 
 The gateway needs Config Server and a running registry to route requests. Local
 service instances must advertise addresses reachable from the gateway; run the

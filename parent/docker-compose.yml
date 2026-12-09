@@ -1,5 +1,5 @@
 x-eureka-client-environment: &eureka-client-environment
-  EUREKA_SERVICE_URL: http://eureka1:8080/eureka/,http://eureka2:8080/eureka/,http://eureka3:8080/eureka/
+  EUREKA_SERVICE_URL: http://eureka:8080/eureka/
 
 x-service-environment: &service-environment
   <<: *eureka-client-environment
@@ -25,11 +25,7 @@ x-artemis-environment: &artemis-environment
 x-discovery-dependencies: &discovery-dependencies
   configserver:
     condition: service_healthy
-  eureka1:
-    condition: service_healthy
-  eureka2:
-    condition: service_healthy
-  eureka3:
+  eureka:
     condition: service_healthy
 
 x-service-dependencies: &service-dependencies
@@ -43,25 +39,14 @@ x-service-healthcheck: &service-healthcheck
   interval: 10s
   timeout: 5s
   retries: 12
-  start_period: 40s
-
-x-eureka-peer: &eureka-peer
-  build: ./eurekaserver
-  depends_on:
-    configserver:
-      condition: service_healthy
-  healthcheck: *service-healthcheck
-
-x-eureka-environment: &eureka-environment
-  SERVER_PORT: "8080"
-  SPRING_CONFIG_IMPORT: configserver:http://configserver:8080
-  CONFIG_SERVER_URL: http://configserver:8080
+  # Allow concurrent JVM startup on a small instance before counting probe failures.
+  start_period: 240s
 
 services:
   database:
     image: postgres:17
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
@@ -97,7 +82,7 @@ services:
   configserver:
     build: ./configserver
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       <<: *eureka-client-environment
       SERVER_PORT: "8080"
@@ -112,41 +97,35 @@ services:
       retries: 12
       start_period: 30s
 
-  eureka1:
-    <<: *eureka-peer
-    hostname: eureka1
+  eureka:
+    build: ./eurekaserver
     ports:
-      - "8761:8080"
+      - "127.0.0.1:8761:8080"
     environment:
-      <<: *eureka-environment
-      SPRING_PROFILES_ACTIVE: peer1
-
-  eureka2:
-    <<: *eureka-peer
-    hostname: eureka2
-    ports:
-      - "8762:8080"
-    environment:
-      <<: *eureka-environment
-      SPRING_PROFILES_ACTIVE: peer2
-
-  eureka3:
-    <<: *eureka-peer
-    hostname: eureka3
-    ports:
-      - "8763:8080"
-    environment:
-      <<: *eureka-environment
-      SPRING_PROFILES_ACTIVE: peer3
+      SERVER_PORT: "8080"
+      SPRING_CONFIG_IMPORT: configserver:http://configserver:8080
+      CONFIG_SERVER_URL: http://configserver:8080
+      EUREKA_INSTANCE_HOSTNAME: eureka
+    command:
+      - --eureka.client.register-with-eureka=false
+      - --eureka.client.fetch-registry=false
+      - --eureka.client.serviceUrl.defaultZone=http://eureka:8080/eureka/
+    depends_on:
+      configserver:
+        condition: service_healthy
+    healthcheck: *service-healthcheck
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.2.5
     command: ["start-dev", "--import-realm"]
     ports:
-      - "8180:8080"
+      - "127.0.0.1:8180:8080"
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KEYCLOAK_CLIENT_SECRET: dev-auth-service-secret
+      DEMO_ADMIN_PASSWORD: admin1234
+      DEMO_CUSTOMER_PASSWORD: customer1234
       # Pin the public URL so the token "iss" claim is identical whether the
       # token is requested from the host (localhost:8180) or from a container.
       KC_HOSTNAME: http://localhost:8180
@@ -168,21 +147,21 @@ services:
       interval: 10s
       timeout: 5s
       retries: 18
-      start_period: 30s
+      start_period: 240s
 
   mailpit:
     image: axllent/mailpit:latest
     ports:
-      - "8025:8025"   # web UI
-      - "1025:1025"   # SMTP
+      - "127.0.0.1:8025:8025"   # web UI
+      - "127.0.0.1:1025:1025"   # SMTP
 
   # JMS broker. order-service publishes OrderPlaced to the orders.placed topic;
   # notification-service and product-service each consume it on a durable subscription.
   artemis:
     image: apache/activemq-artemis:2.44.0-alpine
     ports:
-      - "61616:61616"  # JMS (core protocol)
-      - "8161:8161"    # web console, log in as artemis/artemis
+      - "127.0.0.1:61616:61616"  # JMS (core protocol)
+      - "127.0.0.1:8161:8161"    # web console, log in as artemis/artemis
     environment:
       ARTEMIS_USER: artemis
       ARTEMIS_PASSWORD: artemis
@@ -198,7 +177,7 @@ services:
   auth-service:
     build: ./auth-service
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     environment:
       <<: *service-environment
       SPRING_APPLICATION_NAME: auth-service
@@ -210,7 +189,7 @@ services:
   user-service:
     build: ./user-service
     ports:
-      - "8082:8080"
+      - "127.0.0.1:8082:8080"
     environment:
       <<: *service-environment
       SPRING_APPLICATION_NAME: user-service
@@ -222,7 +201,7 @@ services:
   product-service:
     build: ./product-service
     ports:
-      - "8083:8080"
+      - "127.0.0.1:8083:8080"
     environment:
       <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: product-service
@@ -236,7 +215,7 @@ services:
   cart-service:
     build: ./cart-service
     ports:
-      - "8084:8080"
+      - "127.0.0.1:8084:8080"
     environment:
       <<: *service-environment
       SPRING_APPLICATION_NAME: cart-service
@@ -248,7 +227,7 @@ services:
   order-service:
     build: ./order-service
     ports:
-      - "8085:8080"
+      - "127.0.0.1:8085:8080"
     environment:
       <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: order-service
@@ -264,7 +243,7 @@ services:
   notification-service:
     build: ./notification-service
     ports:
-      - "8087:8080"
+      - "127.0.0.1:8087:8080"
     environment:
       <<: [*service-environment, *artemis-environment]
       SPRING_APPLICATION_NAME: notification-service
@@ -282,7 +261,7 @@ services:
   api-gateway:
     build: ./api-gateway
     ports:
-      - "8086:8080"
+      - "127.0.0.1:8086:8080"
     environment:
       <<: *eureka-client-environment
       SERVER_PORT: "8080"
@@ -293,6 +272,17 @@ services:
       ZIPKIN_ENDPOINT: http://zipkin:9411/api/v2/spans
     depends_on: *discovery-dependencies
     healthcheck: *service-healthcheck
+
+  frontend:
+    build: ../frontend
+    ports:
+      - "127.0.0.1:3000:8080"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+        restart: true
+      keycloak:
+        condition: service_healthy
 
   zipkin:
     image: openzipkin/zipkin:latest
