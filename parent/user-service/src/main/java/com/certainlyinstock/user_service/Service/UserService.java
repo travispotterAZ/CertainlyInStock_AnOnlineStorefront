@@ -12,6 +12,13 @@ public interface UserService {
 
     User getUserByKeycloakId(String keycloakId);
 
+    /**
+     * Returns the caller's profile, creating it from their token on first use. Covers Keycloak
+     * accounts that never went through {@code /auth/register}: the realm's seeded test users
+     * and accounts made in the Keycloak admin console.
+     */
+    User getOrCreateCurrentUser(AuthenticatedAccount account);
+
     List<User> getAllUsers();
 
     User updateUser(Long id, User user);

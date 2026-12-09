@@ -63,13 +63,9 @@ See `../parent/README.md` for complete backend setup instructions.
 
 Navigate to the `frontend` directory.
 
-Create a local environment configuration file:
-
-```sh
-cp .env.example .env.local
-```
-
-For Windows, the file can also be copied manually.
+No setup is needed for local development: `npm run dev` loads `.env.development`,
+which points at the local Docker stack. To use different values on your machine,
+put them in `.env.development.local` (git-ignored), which overrides it.
 
 The default environment configuration is:
 

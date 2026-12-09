@@ -82,6 +82,10 @@ docker compose up --build -d
 Each Dockerfile compiles its service with Maven and Java 21, then runs the
 executable JAR in a Java 21 runtime image. No local JAR build is required.
 
+Keep `--build` after every `git pull`. Without it, Compose keeps running the images it built
+last time, so the containers don't have the new code (for example, an endpoint that exists in
+the source answers 404).
+
 | Container | Host port |
 | --- | --- |
 | configserver | 8080 |
@@ -198,7 +202,6 @@ After starting the backend with Docker Compose, open another terminal:
 
 ```sh
 cd ../frontend
-cp .env.example .env.local
 npm ci
 npm run dev
 ```
@@ -320,9 +323,13 @@ Customer registration is handled through the Auth Service to ensure that
 each registered customer has both a Keycloak account and a corresponding
 User Service profile. Direct registration through Keycloak is disabled.
 
-The predefined Keycloak test accounts may not have corresponding User
-Service profiles. Customers must register through the Auth Service or
-the React storefront before accessing their own carts.
+Accounts that did not come through the Auth Service (the test accounts below, and users
+created in the Keycloak admin console) get their User Service profile on first use:
+`GET /certainlyinstock/users/me` creates it from the token's email, name and role. The
+storefront and cart-service both call `/me`, so these accounts can use a cart right away.
+Because Keycloak's users are reset when its container is removed but `user_db` keeps its
+rows, the `dev` profile (`users.relink-by-email=true`) moves an existing profile to the new
+Keycloak id when the email matches. Outside `dev` that case is a 409.
 
 Test users (development only):
 
@@ -431,14 +438,10 @@ when making the HTTP calls described above.
 
 ### Postman
 
-**Cart authorization:** Requests involving a customer cart must use a
-registered customer with a corresponding User Service profile. Retrieve
-the customer's numeric ID through `/certainlyinstock/users/me` and use
-that ID in cart and checkout requests.
-
-Existing Postman collections that use predefined Keycloak customers or
-hardcoded cart user IDs may require updates to accommodate cart ownership
-authorization.
+**Cart authorization:** cart-service only lets a customer use the cart whose id matches
+their own User Service profile, and those ids differ between databases. Don't hardcode
+them: get the id from `/certainlyinstock/users/me`, as the Orders & JMS collection's
+`0. Setup` folder does (it stores it in `userId`).
 
 `../postman/CertainlyInStock-Auth.postman_collection.json` covers tokens, registration,
 `/me`, password reset and the 401/403/200 rules for every service, with test assertions.

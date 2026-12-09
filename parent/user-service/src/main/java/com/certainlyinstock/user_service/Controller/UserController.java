@@ -14,8 +14,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.certainlyinstock.user_service.Entity.Role;
 import com.certainlyinstock.user_service.Entity.User;
+import com.certainlyinstock.user_service.Service.AuthenticatedAccount;
 import com.certainlyinstock.user_service.Service.UserService;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -50,10 +53,19 @@ public class UserController {
     @PreAuthorize("hasAnyRole('CUSTOMER','ADMIN')")
     @GetMapping("/me")
     public ResponseEntity<User> getCurrentUser(
-            @AuthenticationPrincipal Jwt jwt) {
+            @AuthenticationPrincipal Jwt jwt, Authentication authentication) {
 
-        return ResponseEntity.ok(
-                userService.getUserByKeycloakId(jwt.getSubject()));
+        boolean admin = authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
+
+        AuthenticatedAccount account = new AuthenticatedAccount(
+                jwt.getSubject(),
+                jwt.getClaimAsString("email"),
+                jwt.getClaimAsString("given_name"),
+                jwt.getClaimAsString("family_name"),
+                admin ? Role.ADMIN : Role.CUSTOMER);
+
+        return ResponseEntity.ok(userService.getOrCreateCurrentUser(account));
     }
 
     @PreAuthorize("hasRole('ADMIN')")

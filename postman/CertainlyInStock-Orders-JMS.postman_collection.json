@@ -48,8 +48,41 @@
   "item": [
     {
       "name": "0. Setup",
-      "description": "Creates a demo product with 5 in stock and empties the customer's cart, so the run doesn't depend on existing data. Tokens are fetched by the collection's pre-request script.",
+      "description": "Looks up the customer's user id, creates a demo product with 5 in stock and empties the customer's cart, so the run doesn't depend on existing data. Tokens are fetched by the collection's pre-request script.",
       "item": [
+        {
+          "name": "Look up the customer's user id (/me) -> 200",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{gatewayUrl}}/certainlyinstock/users/me",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{customerToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Saves the customer's user-service id in {{userId}} for the cart requests. Cart-service only lets a customer use the cart whose id matches their own profile, and the id differs from database to database. user-service creates the profile on first use if the account doesn't have one yet."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Profile returned (200)', () => pm.response.to.have.status(200));",
+                  "const profile = pm.response.json();",
+                  "pm.test('Profile belongs to the customer', () => pm.expect(profile.email).to.eql(pm.collectionVariables.get('customerUsername')));",
+                  "pm.collectionVariables.set('userId', String(profile.id));"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "Create a demo product (admin) -> 201",
           "request": {
@@ -1658,7 +1691,8 @@
     },
     {
       "key": "userId",
-      "value": "1"
+      "value": "",
+      "description": "Set by 0. Setup's /me request; differs between databases."
     },
     {
       "key": "adminToken",
